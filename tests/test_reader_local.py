@@ -124,3 +124,63 @@ def test_empty_prompt_or_model_is_rejected() -> None:
     with pytest.raises(ReaderStage5Error):
         make_local_reader(base_url=DEFAULT_LOCAL_URL, model=" ")
     assert opener.calls == []
+
+
+# --- 付け替えられる読む役（make_endpoint_reader） ---
+
+from shokoban.reader_local import check_endpoint_url, endpoint_is_loopback, make_endpoint_reader  # noqa: E402
+
+
+def test_endpoint_reader_sends_to_remote_https_with_bearer_key() -> None:
+    opener = Opener(FakeResponse(OK))
+    reader = make_endpoint_reader(base_url="https://ollama.example.test/v1/", model="cloud-model", api_key="test-key", opener=opener)
+    assert opener.calls == []  # 作るだけでは送らない
+    assert reader("指示文").text == '{"items":[]}'
+    request, _ = opener.calls[0]
+    assert request.full_url == "https://ollama.example.test/v1/chat/completions"
+    assert request.get_header("Authorization") == "Bearer test-key"
+
+
+def test_endpoint_reader_without_key_sends_no_authorization() -> None:
+    opener = Opener(FakeResponse(OK))
+    make_endpoint_reader(base_url="http://127.0.0.1:8080/v1", model="m1", opener=opener)("p")
+    request, _ = opener.calls[0]
+    assert request.get_header("Authorization") is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://ollama.example.test/v1", "ftp://example.test/v1", "https://user:pw@example.test/v1", "https:///v1", ""],
+)
+def test_endpoint_reader_rejects_unsafe_urls(url: str) -> None:
+    with pytest.raises(ReaderStage5Error):
+        make_endpoint_reader(base_url=url, model="m1", opener=Opener(FakeResponse(OK)))
+
+
+def test_endpoint_reader_rejects_bad_key_and_empty_model() -> None:
+    with pytest.raises(ReaderStage5Error):
+        make_endpoint_reader(base_url="https://example.test/v1", model="m1", api_key="a\nb")
+    with pytest.raises(ReaderStage5Error):
+        make_endpoint_reader(base_url="https://example.test/v1", model=" ")
+
+
+def test_error_text_never_contains_key() -> None:
+    err = urllib.error.HTTPError("https://example.test/v1/chat/completions", 401, "no", {}, io.BytesIO(b""))
+    reader = make_endpoint_reader(base_url="https://example.test/v1", model="m1", api_key="secret-test-key", opener=Opener(error=err))
+    with pytest.raises(ReaderStage5Error) as info:
+        reader("p")
+    assert "secret-test-key" not in str(info.value)
+
+
+def test_local_check_still_rejects_remote_and_loopback_helper() -> None:
+    with pytest.raises(ReaderStage5Error):
+        check_local_url("https://example.test/v1")
+    assert check_endpoint_url("https://example.test/v1/", allow_remote=True) == "https://example.test/v1"
+    assert endpoint_is_loopback("http://localhost:8080/v1") and not endpoint_is_loopback("https://example.test/v1")
+
+
+def test_local_reader_rejects_ollama_cloud_models() -> None:
+    for model in ("gemma4:cloud", "gpt-oss:120b-cloud"):
+        with pytest.raises(ReaderStage5Error):
+            make_local_reader(base_url="http://127.0.0.1:11434/v1", model=model)
+    make_local_reader(base_url="http://127.0.0.1:11434/v1", model="gemma4:12b")

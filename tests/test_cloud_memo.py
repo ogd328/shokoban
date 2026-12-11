@@ -418,3 +418,59 @@ def test_reserve_reader_call_counts_per_month_and_stops_at_limit(tmp_path: Path,
     path.write_text("壊れた", encoding="utf-8")
     with pytest.raises(CloudMemoError):
         reserve_reader_call(path, "2026-11", 2)
+
+
+def test_reader_from_env_openai(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shokoban.cloud_memo import reader_is_local
+
+    monkeypatch.setenv("SHOKOBAN_CLOUD_READER", "openai")
+    monkeypatch.delenv("SHOKOBAN_READER_URL", raising=False)
+    monkeypatch.setenv("SHOKOBAN_READER_MODEL", "big-model")
+    with pytest.raises(CloudMemoError):  # 送り先が無ければ断る
+        cloud_reader_from_env()
+
+    seen: list[Any] = []
+
+    class Response:
+        status = 200
+
+        def read(self) -> bytes:
+            return json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode("utf-8")
+
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    def opener(request: Any, timeout: Any = None) -> Any:
+        seen.append((request.full_url, request.get_header("Authorization")))
+        return Response()
+
+    monkeypatch.setattr("shokoban.reader_local._default_opener", opener)
+    monkeypatch.setenv("SHOKOBAN_READER_URL", "https://cloud.example.test/v1")
+    monkeypatch.setenv("SHOKOBAN_READER_API_KEY", "test-key")
+    reader, name = cloud_reader_from_env()
+    assert name == "openai (big-model)" and not reader_is_local(name)
+    assert reader("指示").text == "{}"
+    assert seen == [("https://cloud.example.test/v1/chat/completions", "Bearer test-key")]
+
+    monkeypatch.setenv("SHOKOBAN_READER_URL", "http://cloud.example.test/v1")  # 外の http は断る
+    with pytest.raises(CloudMemoError) as info:
+        cloud_reader_from_env()
+    assert "test-key" not in str(info.value)
+
+    monkeypatch.setenv("SHOKOBAN_READER_URL", "http://127.0.0.1:8080/v1")  # 手元の llama-server は「手元」扱い
+    _, name = cloud_reader_from_env()
+    assert reader_is_local(name)
+
+
+def test_reader_from_env_openai_cloud_model_through_local_ollama_is_not_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shokoban.cloud_memo import reader_is_local
+
+    monkeypatch.setenv("SHOKOBAN_CLOUD_READER", "openai")
+    monkeypatch.setenv("SHOKOBAN_READER_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("SHOKOBAN_READER_MODEL", "deepseek-v4.1-flash:cloud")
+    monkeypatch.delenv("SHOKOBAN_READER_API_KEY", raising=False)
+    _, name = cloud_reader_from_env()
+    assert not reader_is_local(name)

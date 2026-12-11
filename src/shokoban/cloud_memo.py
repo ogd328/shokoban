@@ -9,6 +9,9 @@
   ここでは作るだけで、呼ぶのは ``make_memo`` のとき）、``opus`` は ``claude`` の古い呼び名、
   ``local`` は手元の OpenAI 互換サーバー（``SHOKOBAN_READER_URL`` 既定 ``http://127.0.0.1:1234/v1``、
   ``SHOKOBAN_READER_MODEL`` 必須。127.0.0.1・localhost・::1 以外は断る）、
+  ``openai`` は宛先を付け替えられる OpenAI 互換の口（llama.cpp の llama-server・Ollama Cloud など。
+  ``SHOKOBAN_READER_URL``・``SHOKOBAN_READER_MODEL`` 必須、鍵は ``SHOKOBAN_READER_API_KEY``（任意）。
+  外の宛先は https だけ）、
   ``fake`` は手元だけで返す偽物（架空データでの画面の試用）。ほかの値は誤りとして断る。
 - 保存先は確認済みの記録と同じ保存先の ``cloud-memos/<お客様>/<打ち合わせ>.json``（0600・フォルダ0700）。
 - 5欄は伏せたあとの文だけから組むので、元の文・名前は入らない。人が直した版は ``edited`` に足す。
@@ -27,7 +30,13 @@ from .assemble_r3 import KIND_PATH, assemble_r3, empty_assembly
 from .mac_app import MacAppError, _ensure_private_dir
 from .pick_bench import MAX_SPAN_CHARS, REASON_SHAPE
 from .reader_r3 import ReaderR3ShapeError, build_reader_prompt_r3, parse_reader_reply_r3, prompt_payload_r3
-from .reader_local import DEFAULT_LOCAL_URL, make_local_reader
+from .reader_local import (
+    DEFAULT_LOCAL_URL,
+    endpoint_is_loopback,
+    looks_like_cloud_model,
+    make_endpoint_reader,
+    make_local_reader,
+)
 from .reader_stage5 import ReaderReply, ReaderStage5Error, make_claude_reader
 from .send_review import SendReviewError, approval_path, check_payload_approval, payload_digest
 from .stage5_r3_types import MASKED_SENTENCE, MaskedR3
@@ -38,6 +47,8 @@ READER_CLAUDE = "claude"
 READER_OPUS = "opus"  # claude の古い呼び名
 READER_LOCAL = "local"
 READER_FAKE = "fake"
+READER_OPENAI = "openai"
+READER_API_KEY_ENV = "SHOKOBAN_READER_API_KEY"
 CLAUDE_MODEL_ENV = "SHOKOBAN_CLAUDE_MODEL"
 DEFAULT_CLAUDE_MODEL = "opus"
 READER_URL_ENV = "SHOKOBAN_READER_URL"
@@ -118,7 +129,22 @@ def cloud_reader_from_env() -> tuple[Reader | None, str]:
         except ReaderStage5Error as exc:
             raise CloudMemoError(f"{READER_URL_ENV} が使えません: {exc}") from exc
         return reader, f"{READER_LOCAL} ({model})"
-    raise CloudMemoError(f"{READER_ENV} の値が正しくありません（空・fake・claude・opus・local のどれか）。")
+    if value == READER_OPENAI:
+        model = os.environ.get(READER_MODEL_ENV, "").strip()
+        url = os.environ.get(READER_URL_ENV, "").strip()
+        if not model or not url:
+            raise CloudMemoError(
+                f"{READER_ENV}=openai には {READER_URL_ENV}（送り先）と {READER_MODEL_ENV}（モデル名）を指定してください。"
+            )
+        api_key = os.environ.get(READER_API_KEY_ENV, "").strip() or None
+        try:
+            reader = make_endpoint_reader(base_url=url, model=model, api_key=api_key, timeout=OPUS_TIMEOUT)
+        except ReaderStage5Error as exc:
+            raise CloudMemoError(f"{READER_URL_ENV} か {READER_API_KEY_ENV} が使えません: {exc}") from exc
+        if endpoint_is_loopback(url) and not looks_like_cloud_model(model):
+            return reader, f"{READER_LOCAL} ({model})"
+        return reader, f"{READER_OPENAI} ({model})"
+    raise CloudMemoError(f"{READER_ENV} の値が正しくありません（空・fake・claude・opus・local・openai のどれか）。")
 
 
 def reader_is_local(reader_name: str) -> bool:

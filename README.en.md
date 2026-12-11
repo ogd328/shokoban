@@ -64,7 +64,7 @@ Shokoban works for other kinds of meetings too, but it may pick up the wrong thi
   - **The paths to the model file and to `llama-server` must contain only plain ASCII with no spaces.** Shokoban needs this to recognise the process it started, and rejects other paths when it reads the settings.
 - Keep the work folder (where your data lives) readable only by you (`chmod 700`), on a disk where permissions work, such as the Mac's internal disk.
 - Optional: GiNZA, which adds more person and company name candidates. It runs in its own venv.
-- Optional: a reader, either the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) `claude` command or a local OpenAI-compatible server (see "Readers").
+- Optional: a reader, either the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) `claude` command or an OpenAI-compatible endpoint (llama.cpp `llama-server`, Ollama, Ollama Cloud, and so on; see "Readers").
 
 ## Getting started
 
@@ -135,7 +135,28 @@ Choose one with `SHOKOBAN_CLOUD_READER`. Left empty, the reader is off.
 - `local` (experimental): sends to an OpenAI-compatible server on this machine (`SHOKOBAN_READER_URL`, default `http://127.0.0.1:1234/v1`). Other hosts are refused.
   - You must start the server yourself. The reader prompt alone is about 7,000 Japanese characters, plus the meeting text, so it needs **a large context (tens of thousands of tokens)**. It does not fit in the example `ctx: 8192`.
   - Whether a small model can return the required JSON is untested. If the reply is malformed, the notes come out empty.
+- `openai`: an OpenAI-compatible endpoint you can point anywhere. llama.cpp `llama-server` and external services such as Ollama Cloud use the same settings.
+  - Set `SHOKOBAN_READER_URL` (for example `http://127.0.0.1:8080/v1` or `https://ollama.com/v1`) and `SHOKOBAN_READER_MODEL`. If the endpoint needs a key, put it in `SHOKOBAN_READER_API_KEY` (sent as `Authorization: Bearer`, never shown in the UI or error messages).
+  - **External endpoints must use `https://`.** Endpoints on this machine (127.0.0.1, localhost, ::1) may use `http://`.
+  - Even through a local endpoint, an Ollama Cloud model name (`:cloud`, `-cloud`) runs outside this machine, so the UI treats it as a cloud reader (`local` refuses such names).
 - `fake`: returns a fixed shape locally, for trying the screens.
+
+### Recommended models
+
+These are the three models the author uses for their own meeting notes (chosen by comparing missed items, guessed owners/dates and invented quotes on 30 synthetic meetings).
+
+| Model | Runs on | Example settings |
+|---|---|---|
+| `deepseek-v4.1-flash` | Ollama Cloud | `SHOKOBAN_CLOUD_READER=openai` `SHOKOBAN_READER_URL=https://ollama.com/v1` `SHOKOBAN_READER_MODEL=deepseek-v4.1-flash` |
+| `mimo-v2.6-pro` | Ollama Cloud | same as above with `SHOKOBAN_READER_MODEL=mimo-v2.6-pro` |
+| Gemma 4 12B, Japanese-tuned ([dahara1/gemma-4-12B-it-qat-UD-japanese-imatrix](https://huggingface.co/dahara1/gemma-4-12B-it-qat-UD-japanese-imatrix)) | this machine (llama.cpp) | `SHOKOBAN_CLOUD_READER=openai` `SHOKOBAN_READER_URL=http://127.0.0.1:8080/v1` `SHOKOBAN_READER_MODEL=<name given to llama-server>` |
+
+- Ollama Cloud needs your Ollama key in `SHOKOBAN_READER_API_KEY`. If your local `ollama` is signed in, you can also use `SHOKOBAN_READER_URL=http://127.0.0.1:11434/v1` with a name such as `deepseek-v4.1-flash:cloud` (no key needed, but the content still leaves your machine).
+- The local 12B misses more items than the two cloud models, and needs a context of tens of thousands of tokens for the reader prompt plus the meeting text.
+
+> **If privacy matters most to you, use the local model (the third one).**
+> With the recommended cloud models, the masked text is sent outside your machine (to Ollama's servers). Ollama [states](https://docs.ollama.com/cloud/faq) that it does not store or log cloud prompts and responses (zero data retention), but that is a published policy, not an individual contract with you. Masking also has limits (see "How masking works, and its limits"). Decide based on what you have promised your own clients.
+
 
 ## Stopping the local LLM automatically
 
@@ -152,10 +173,11 @@ An example for keeping the GUI running is in `deploy/macos-launchd/shokoban-gui.
 | `SHOKOBAN_REVIEW_REAL` | empty | `1` opens the name review and pre-send review screens for real data |
 | `SHOKOBAN_LLAMA_SERVER` | `llama-server` on PATH | path to llama-server |
 | `SHOKOBAN_TAGGER_MODEL` | `gemma-4-12b-ja` | name of the local model (a key in `models` in `runtime.json`) |
-| `SHOKOBAN_CLOUD_READER` | empty (off) | reader: `claude` / `local` / `fake` |
+| `SHOKOBAN_CLOUD_READER` | empty (off) | reader: `claude` / `local` / `openai` / `fake` |
 | `SHOKOBAN_CLAUDE_MODEL` | `opus` | model for `claude` |
-| `SHOKOBAN_READER_URL` | `http://127.0.0.1:1234/v1` | endpoint for `local` (this machine only) |
-| `SHOKOBAN_READER_MODEL` | none | model name for `local` |
+| `SHOKOBAN_READER_URL` | `http://127.0.0.1:1234/v1` for `local`, none for `openai` | endpoint (`local`: this machine only; `openai`: https for external hosts) |
+| `SHOKOBAN_READER_MODEL` | none | model name for `local` / `openai` |
+| `SHOKOBAN_READER_API_KEY` | none | key for `openai` (only if the endpoint needs one) |
 | `SHOKOBAN_READER_MONTHLY_LIMIT` | `200` | maximum reader calls per month |
 
 ## Known limitations

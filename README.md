@@ -62,7 +62,7 @@
   - **モデルのファイルと `llama-server` の場所は、空白や日本語を含まないパス**にしてください（起動したプロセスを見分けるために必要です。含まれていると設定の時点で断ります）。
 - 作業フォルダ（データの置き場所）は、自分だけが読める権限（`chmod 700`）で、Mac の内蔵ディスクなど権限の効く場所に置きます。
 - （任意）GiNZA: 人名・社名の候補を増やします。本体とは別の venv に入れます。
-- （任意）読む役: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) の `claude` コマンド、または手元の OpenAI 互換サーバー（下の「読む役」）。
+- （任意）読む役: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) の `claude` コマンド、または OpenAI 互換の口（llama.cpp の `llama-server`、Ollama、Ollama Cloud など。下の「読む役」）。
 
 ## はじめ方
 
@@ -133,7 +133,27 @@ cp "examples/2030-01-15 架空顧客サンプル.txt" ~/shokoban-data/inbox/
 - `local`（試験的）: この PC の中の OpenAI 互換サーバー（`SHOKOBAN_READER_URL`、既定 `http://127.0.0.1:1234/v1`）に送ります。外のホストは断ります。
   - サーバーは自分で起動しておく必要があります。読む役への指示文だけで約7千字あり、打ち合わせ本文も足すので、**大きな文脈の長さ（数万トークン）**が要ります。例の `ctx: 8192` には収まりません。
   - 小さなモデルが指示どおりの JSON を返せるかは未確認です。返事の形が崩れると、空のメモになります。
+- `openai`: 送り先を自由に付け替えられる OpenAI 互換の口です。llama.cpp の `llama-server` でも、Ollama Cloud のような外のサービスでも、同じ書き方でつなげます。
+  - `SHOKOBAN_READER_URL`（送り先。例 `http://127.0.0.1:8080/v1`、`https://ollama.com/v1`）と `SHOKOBAN_READER_MODEL`（モデル名）が要ります。鍵が要る送り先は `SHOKOBAN_READER_API_KEY` に入れます（`Authorization: Bearer` で送ります。画面やエラー文には出しません）。
+  - **外の送り先は `https://` だけ**受け付けます。この PC の中（127.0.0.1・localhost・::1）は `http://` でも構いません。
+  - 送り先がこの PC の中でも、モデル名が Ollama の Cloud モデル（`:cloud`・`-cloud`）なら外で動くので、画面では「クラウドの読む役」として扱います（`local` ではこの名前を断ります）。
 - `fake`: 手元だけで決まった形を返す偽物（画面の試し用）。
+
+### おすすめのモデル
+
+作者が自分の打ち合わせ記録づくりで使っている3つです（架空の打ち合わせ30件で、拾いもれ・推測での埋め・引用の作り話を比べて選びました）。
+
+| モデル | 動く場所 | つなぎ方の例 |
+|---|---|---|
+| `deepseek-v4.1-flash` | Ollama Cloud | `SHOKOBAN_CLOUD_READER=openai` `SHOKOBAN_READER_URL=https://ollama.com/v1` `SHOKOBAN_READER_MODEL=deepseek-v4.1-flash` |
+| `mimo-v2.6-pro` | Ollama Cloud | 上と同じで、`SHOKOBAN_READER_MODEL=mimo-v2.6-pro` |
+| Gemma 4 12B の日本語強化版（[dahara1/gemma-4-12B-it-qat-UD-japanese-imatrix](https://huggingface.co/dahara1/gemma-4-12B-it-qat-UD-japanese-imatrix)） | この PC の中（llama.cpp） | `SHOKOBAN_CLOUD_READER=openai` `SHOKOBAN_READER_URL=http://127.0.0.1:8080/v1` `SHOKOBAN_READER_MODEL=<llama-server に付けた名前>` |
+
+- Ollama Cloud は `SHOKOBAN_READER_API_KEY` に Ollama の鍵が要ります。Ollama にサインインした手元の `ollama` を通す場合は、`SHOKOBAN_READER_URL=http://127.0.0.1:11434/v1` と `deepseek-v4.1-flash:cloud` のような名前でもつなげます（鍵は要りませんが、中身は外へ出ます）。
+- 手元の 12B は、Cloud の2つより拾いもれが多めです。読む役への指示文と本文で数万トークンの文脈が要ります。
+
+> **プライバシーを重く見る人は、手元のモデル（3つ目）を使ってください。**
+> 推奨の Cloud モデルを使うと、伏せたあとの文が PC の外（Ollama のサーバー）へ送られます。Ollama は Cloud モデルの入力と出力を保存・記録しない（ゼロデータ保持）と[案内](https://docs.ollama.com/cloud/faq)していますが、これは公開された約束で、使う人ごとの個別の契約ではありません。また、伏せる仕組みにも限界があります（上の「伏せる仕組みと、その限界」）。送ってよいかは、ご自分のお客様との約束に照らして決めてください。
 
 ## 手元AIを自動で止める
 
@@ -150,10 +170,11 @@ cp "examples/2030-01-15 架空顧客サンプル.txt" ~/shokoban-data/inbox/
 | `SHOKOBAN_REVIEW_REAL` | 空 | `1` で、本番データでも名前の確認・送る前の確認を開く |
 | `SHOKOBAN_LLAMA_SERVER` | PATH 上の `llama-server` | llama-server の場所 |
 | `SHOKOBAN_TAGGER_MODEL` | `gemma-4-12b-ja` | 手元AIの呼び名（`runtime.json` の `models` の名前） |
-| `SHOKOBAN_CLOUD_READER` | 空（止める） | 読む役: `claude`／`local`／`fake` |
+| `SHOKOBAN_CLOUD_READER` | 空（止める） | 読む役: `claude`／`local`／`openai`／`fake` |
 | `SHOKOBAN_CLAUDE_MODEL` | `opus` | `claude` のモデル |
-| `SHOKOBAN_READER_URL` | `http://127.0.0.1:1234/v1` | `local` の送り先（この PC の中だけ受け付ける） |
-| `SHOKOBAN_READER_MODEL` | なし | `local` のモデル名 |
+| `SHOKOBAN_READER_URL` | `local` は `http://127.0.0.1:1234/v1`、`openai` はなし | 送り先（`local` はこの PC の中だけ。`openai` は外なら https だけ） |
+| `SHOKOBAN_READER_MODEL` | なし | `local`・`openai` のモデル名 |
+| `SHOKOBAN_READER_API_KEY` | なし | `openai` の鍵（要る送り先だけ） |
 | `SHOKOBAN_READER_MONTHLY_LIMIT` | `200` | 読む役を呼ぶ1か月の上限 |
 
 ## 既知の制約
