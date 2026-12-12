@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .customer_store import CustomerStore
 from .long_text import CHUNK_CHARS, split_text
 
 QUESTION_MAX_CHARS = 1000
+HISTORY_TURNS = 4
 
 CASE_TEMPLATE = (
     "あなたは書庫番LLMの案件ファイル回答エンジンです。\n"
@@ -121,13 +122,17 @@ def _select_chunks(
     return selected
 
 
-def build_case_prompt(question: str, chunks: list[_Chunk]) -> str:
+def build_case_prompt(
+    question: str, chunks: list[_Chunk], history: Sequence[tuple[str, str]] = ()
+) -> str:
     """材料を信頼できない引用データとして包んだ指示文を組み立てる."""
     records = {
         "records": [
             {"heading": chunk.heading, "text": chunk.text} for chunk in chunks
         ]
     }
+    if history:
+        records["これまでの会話"] = [{"質問": q, "答え": a} for q, a in history]
     return CASE_TEMPLATE.format(
         question=question,
         records_json=json.dumps(records, ensure_ascii=False, default=str),
@@ -140,8 +145,14 @@ def answer_case_question(
     question: str,
     *,
     generate: Callable[[str], str],
+    budget: int = CHUNK_CHARS,
+    history: Sequence[tuple[str, str]] = (),
 ) -> CaseAnswer:
-    """案件ファイルについて質問し、手元AIの答えを返す（保存はしない）."""
+    """案件ファイルについて質問し、答えを返す（保存はしない）.
+
+    ``generate`` は手元AIか、全文を渡してよいと許可したAIの呼び出し口。``history`` は同じお客様との
+    これまでの（質問, 答え）。続きの質問（「その期限は？」など）の意味を取るために、新しい方から数件を渡す。
+    """
     if type(question) is not str:
         raise CaseChatError("質問は文字列で指定してください")
     cleaned = question.strip()
@@ -153,8 +164,11 @@ def answer_case_question(
         raise CaseChatError("手元AIの呼び出し口がありません")
 
     records = _records(store, customer_id)
-    selected = _select_chunks(records, cleaned, budget=CHUNK_CHARS)
-    prompt = build_case_prompt(cleaned, selected)
+    recent = [(str(q), str(a)) for q, a in history][-HISTORY_TURNS:]
+    # 続きの質問は短いことが多いので、前の質問の言葉も記録の片を選ぶ手がかりにする。
+    wanted = " ".join([*(q for q, _ in recent), cleaned])
+    selected = _select_chunks(records, wanted, budget=budget)
+    prompt = build_case_prompt(cleaned, selected, recent)
 
     raw = generate(prompt)
     if type(raw) is not str or not raw.strip():

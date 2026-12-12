@@ -9,7 +9,7 @@
 real は ``<WORK>/store/``、synthetic は ``<WORK>/store-synthetic/`` を使う。
 架空顧客の種まき（seed）はしない。
 
-画面は5つ:「案件一覧」「案件ファイル」「名前の確認」「送る前の確認」「手元AI」。
+画面は6つ:「案件一覧」「案件ファイル」「やること」「名前の確認」「送る前の確認」「手元AI」。
 「名前の確認」「送る前の確認」は、本番データ（real）では ``SHOKOBAN_REVIEW_REAL=1`` のときだけ開く。
 
 外から来た文字（手元AIの答え・お客様名・題・見出し・根拠・使った記録）は、
@@ -20,6 +20,7 @@ Markdown として解釈させない。本文は ``st.text``（``st.code``・``s
 
 from __future__ import annotations
 
+import re
 import html
 import os
 from datetime import date, datetime
@@ -117,7 +118,23 @@ from shokoban.cloud_minutes import (
     save_minutes,
 )
 from shokoban.mask_r3 import without_numbers
-from shokoban.reader_stage5 import ReaderReply
+from shokoban.name_candidates import MASK_KINDS
+from shokoban.name_dict import KIND_ORG
+from shokoban.trusted_digest import (
+    SHARE_COLUMNS,
+    digest_lines,
+    digest_path,
+    load_digest,
+    make_digest,
+    mask_digest,
+    save_digest,
+    set_todo_done,
+    share_text,
+    source_digest,
+    terms_for_digest,
+    trusted_reader_from_env,
+)
+from shokoban.reader_stage5 import ReaderReply, ReaderStage5Error
 from shokoban.assemble_r3 import F_PATH, F_UNDECIDED, speaker_mark
 from shokoban.name_review import (
     CHOICE_LABELS,
@@ -128,6 +145,10 @@ from shokoban.name_review import (
     count_choices,
     highlight_html,
     common_dict_path,
+    ginza_paths,
+    prepare_review,
+    run_ginza,
+    GINZA_TIMEOUT_SECONDS,
     load_review_dicts,
     meeting_sentences,
     name_dict_path,
@@ -152,6 +173,7 @@ MODE_LABELS = {"real": "本番データ", "synthetic": "架空データ"}
 SCREENS = (
     ("cases", "案件一覧"),
     ("customer", "案件ファイル"),
+    ("todos", "やること"),
     ("names", "名前の確認"),
     ("send", "送る前の確認"),
     ("llm", "手元AI"),
@@ -455,7 +477,7 @@ def render_records(store: CustomerStore, customer_id: str) -> None:
         for meeting in store.list_meetings(customer_id)
         if meeting["meeting_status"] == "confirmed"
     ]
-    st.subheader("打ち合わせ記録")
+    st.subheader("打ち合わせの全文（確定済み）")
     if not confirmed:
         st.info("確定済みの打ち合わせはまだありません。")
     for meeting in confirmed:
@@ -520,81 +542,306 @@ def render_manual_note(store: CustomerStore, customer_id: str) -> None:
             st.rerun()
 
 
-def render_case_question(
-    store: CustomerStore, customer_id: str, paths: MacAppPaths
-) -> None:
-    st.subheader("手元AIに聞く")
-    question = st.text_input("質問", key="case_question")
+CHAT_BUDGET = 60000  # 許可したAIに渡す記録の上限（字）。手元AIのときは今までの上限のまま
+
+
+def _ask_generator(paths: MacAppPaths, mode: str):
+    """チャットで聞くAIの ``(呼び出し口, 記録の上限)``。許可したAIが決まっていればそれ、無ければ手元AI."""
+    reader, name = trusted_reader_from_env()
+    if reader is not None:
+        def ask(prompt: str) -> str:
+            _count_trusted_call(paths, mode, name)
+            return reader(prompt).text
+
+        return ask, {"budget": CHAT_BUDGET}
+    settings = prepare_local_llm(load_runtime_config(paths.runtime_config), st.session_state.get("mac_llm_alias"))
+    return (lambda prompt: generate_local_text(settings, prompt, num_predict=600, timeout=300)), {}
+
+
+def render_case_question(store: CustomerStore, customer_id: str, paths: MacAppPaths, mode: str) -> None:
+    """このお客様の過去の打ち合わせについて、続けて聞けるチャット."""
+    st.subheader("過去の打ち合わせに聞く")
+    try:
+        reader, name = trusted_reader_from_env()
+    except CloudMemoError as exc:
+        st.error(escape_label(str(exc)))
+        return
+    st.caption(
+        ("答えるAI: " + escape_label(name) if reader is not None else "答えるAI: 手元AI")
+        + "。このお客様の、確定済みの打ち合わせとメモだけを見て答えます。"
+    )
+    chats = st.session_state.setdefault("shokoban_chats", {})
+    turns = chats.setdefault(customer_id, [])
+    for turn in turns:
+        # 質問・答え・使った記録は Markdown として解釈させない
+        with st.chat_message("user"):
+            st.text(turn["question"])
+        with st.chat_message("assistant"):
+            st.text(turn["answer"])
+            if turn["used"]:
+                st.text("使った記録: " + " / ".join(turn["used"]))
+    if st.session_state.pop("case_question_clear", False):
+        st.session_state.case_question = ""  # 答えが出たら入力欄を空にする
+    question = st.text_input("質問", key="case_question", placeholder="例: 前回決まった納期は？")
     if st.button("聞く", key="ask_case"):
         try:
-            runtime_config = load_runtime_config(paths.runtime_config)
-            llm_settings = prepare_local_llm(
-                runtime_config, st.session_state.get("mac_llm_alias")
-            )
-        except LLMRuntimeError as exc:
-            st.error(str(exc))
-        else:
-            try:
+            generate, extra = _ask_generator(paths, mode)
+            with st.spinner("記録を読んでいます"):
                 answer = answer_case_question(
                     store,
                     customer_id,
                     question,
-                    generate=lambda prompt: generate_local_text(
-                        llm_settings, prompt, num_predict=600, timeout=300
-                    ),
+                    generate=generate,
+                    history=[(t["question"], t["answer"]) for t in turns],
+                    **extra,
                 )
-            except CaseChatError as exc:
-                st.error(str(exc))
-            except LocalLLMError:
-                st.error("手元AIが応答しませんでした。")
-            else:
-                st.session_state.shokoban_answer = {
-                    "customer_id": customer_id,
-                    "question": question.strip(),
-                    "answer": answer.answer,
-                    "used": answer.used,
-                }
+        except (LLMRuntimeError, CaseChatError, CloudMemoError) as exc:
+            st.error(escape_label(str(exc)))
+        except (LocalLLMError, ReaderStage5Error):
+            st.error("手元AIが応答しませんでした。" if reader is None else "AIが応答しませんでした。")
+        else:
+            turns.append({"question": question.strip(), "answer": answer.answer, "used": answer.used})
+            st.session_state.case_question_clear = True
+            st.rerun()
+    if not turns:
+        return
+    if st.button("会話を消す", key="clear_case_chat"):
+        chats[customer_id] = []
+        st.rerun()
+    answer_checked = st.checkbox("最後の答えをメモに足す", key=f"answer_note_checked_{len(turns)}")
+    if st.button("メモに足す", disabled=not answer_checked, key="add_answer_note"):
+        text = f"質問: {turns[-1]['question']}\n答え: {turns[-1]['answer']}"
+        try:
+            store.add_information(
+                customer_id, text=text, kind="note", observed_at=jst_now().isoformat(), origin="manual"
+            )
+        except CustomerStoreError:
+            st.error("記録に足せませんでした。")
+        else:
+            st.session_state.shokoban_notice = "答えをメモに足しました。"
+            st.rerun()
 
-    stored = st.session_state.get("shokoban_answer")
-    if stored and stored["customer_id"] == customer_id:
-        # 手元AIの答えと使った記録は外から来た文字。Markdown として解釈させない。
-        st.text(f"答え: {stored['answer']}")
-        if stored["used"]:
-            st.text("使った記録: " + " / ".join(stored["used"]))
-        answer_checked = st.checkbox(
-            "この答えをメモに足す", key="answer_note_checked"
-        )
-        if st.button(
-            "メモに足す",
-            disabled=not answer_checked,
-            key="add_answer_note",
-        ):
-            text = f"質問: {stored['question']}\n答え: {stored['answer']}"
-            observed_at = jst_now().isoformat()
+
+def _count_trusted_call(paths: MacAppPaths, mode: str, reader_name: str) -> None:
+    if reader_name.startswith("Ollama Cloud"):
+        reserve_reader_call(usage_path(paths, mode), jst_now().strftime("%Y-%m"), monthly_limit())
+
+
+def _todo_row(path: Path, index: int, todo: dict, prefix: str = "") -> None:
+    key = f"todo_{path.parent.name}_{path.stem}_{index}"
+    columns = st.columns([1, 9])
+    done = columns[0].checkbox("済み", value=bool(todo["済み"]), key=key)
+    columns[1].text(f"{prefix}{todo['内容']}\n担当: {todo['担当']}　期限: {todo['期限']}")
+    if done != bool(todo["済み"]):
+        try:
+            set_todo_done(path, index, todo["内容"], done)
+        except (CloudMemoError, OSError) as exc:
+            st.error(escape_label(str(exc)))
+        else:
+            st.rerun()
+
+
+def render_todos(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
+    """全部のお客様の、要約で拾ったやること（新しい打ち合わせから）."""
+    st.header("やること")
+    try:
+        require_review_mode(mode)
+    except NameReviewError:
+        st.info("要約とやることは、本番データではまだ使えません。")
+        return
+    show_done = st.checkbox("済みも見る", key="todos_show_done")
+    customers = {c["customer_id"]: c["display_name"] for c in store.list_customers()}
+    picked = st.selectbox(
+        "お客様", [None, *customers], format_func=lambda c: "すべて" if c is None else escape_label(customers[c]),
+        key="todos_customer",
+    )
+    groups = []
+    for customer_id, name in customers.items():
+        if picked not in (None, customer_id):
+            continue
+        for meeting in store.list_meetings(customer_id):
+            path = digest_path(paths, mode, customer_id, meeting["record_id"])
             try:
-                try:
-                    store.add_information(
-                        customer_id,
-                        text=text,
-                        kind="note",
-                        observed_at=observed_at,
-                        origin="ai_assisted",
-                    )
-                except RecordValidationError:
-                    # ai_assisted は提案の受理を通らないと使えないので、手で足す扱いにする。
-                    store.add_information(
-                        customer_id,
-                        text=text,
-                        kind="note",
-                        observed_at=observed_at,
-                        origin="manual",
-                    )
-            except CustomerStoreError:
-                st.error("記録に足せませんでした。")
-            else:
-                st.session_state.shokoban_answer = None
-                st.session_state.shokoban_notice = "答えをメモに足しました。"
-                st.rerun()
+                record = load_digest(path)
+            except CloudMemoError as exc:
+                st.error(escape_label(f"{name} {meeting['occurred_at'][:10]}: {exc}"))
+                continue
+            todos = [
+                (i, t) for i, t in enumerate(record["digest"]["todos"]) if show_done or not t["済み"]
+            ] if record else []
+            if todos:
+                groups.append((str(meeting["occurred_at"]), name, path, todos))
+    if not groups:
+        st.info("やることはありません。案件ファイルの「打ち合わせの履歴」で要約を作ると、ここに集まります。")
+        return
+    st.caption(f"{sum(len(g[3]) for g in groups)}件")
+    for occurred_at, name, path, todos in sorted(groups, key=lambda g: g[0], reverse=True):
+        st.markdown(f"**{escape_label(name)}**　{occurred_at[:10]} の打ち合わせ")
+        for index, todo in todos:
+            _todo_row(path, index, todo)
+
+
+def render_history(store: CustomerStore, customer: dict, paths: MacAppPaths, mode: str) -> None:
+    """日付ごとの打ち合わせ（要約・決まったこと・やること・5欄）。新しい順."""
+    st.subheader("打ち合わせの履歴")
+    try:
+        require_review_mode(mode)
+    except NameReviewError:
+        st.info("要約とやることは、本番データではまだ使えません。")
+        return
+    customer_id = customer["customer_id"]
+    meetings = sorted(store.list_meetings(customer_id), key=lambda m: str(m["occurred_at"]), reverse=True)
+    if not meetings:
+        st.info("まだ打ち合わせがありません。")
+        return
+    try:
+        reader, reader_name = trusted_reader_from_env()
+    except CloudMemoError as exc:
+        st.error(escape_label(str(exc)))
+        reader, reader_name = None, ""
+    if reader is None:
+        st.caption("要約を作るAI（全文を渡してよいAI）がまだ決まっていません。")
+    else:
+        st.caption(f"要約を作るAI: {escape_label(reader_name)}。伏せていない全文を渡すのは、このAIだけです。")
+    for position, meeting in enumerate(meetings):
+        path = digest_path(paths, mode, customer_id, meeting["record_id"])
+        try:
+            record = load_digest(path)
+        except CloudMemoError as exc:
+            st.error(escape_label(str(exc)))
+            record = None
+        mark = "" if record else "（要約はまだです）"
+        with st.expander(f"{meeting['occurred_at'][:10]} ・ {escape_label(meeting['title'])}{mark}", expanded=position == 0):
+            _render_digest(customer, meeting, paths, mode, path, record, reader, reader_name)
+
+
+def _render_digest(
+    customer: dict, meeting: dict, paths: MacAppPaths, mode: str, path: Path, record: dict | None, reader, reader_name: str
+) -> None:
+    rid = meeting["record_id"]
+    sentences = meeting_sentences(meeting)
+    current = source_digest(sentences)
+    fresh = record is not None and record.get("source_sha256") == current
+    if record is not None:
+        digest = record["digest"]
+        if not fresh:
+            st.warning("この要約を作ったあとで、本文が変わっています。")
+        if record.get("dropped"):
+            st.caption(f"形が違って読めなかった項目が{int(record['dropped'])}件あります。")
+        st.text(digest["summary"])
+        st.markdown("**決まったこと**")
+        st.text("\n".join("・" + d["内容"] for d in digest["decisions"]) or "なし")
+        st.markdown("**やること**")
+        if not digest["todos"]:
+            st.text("なし")
+        for index, todo in enumerate(digest["todos"]):
+            _todo_row(path, index, todo)
+        if st.checkbox("5欄・詳細・根拠を見る", key=f"digest_more_{rid}"):
+            for field in SHARE_COLUMNS:
+                if field in digest["columns"]:
+                    st.markdown(f"**{escape_label(field)}**")
+                    st.text("\n".join("・" + x["内容"] for x in digest["columns"][field]) or "なし")
+            st.markdown("**詳細**")
+            st.text("\n".join("・" + x for x in digest["details"]) or "なし")
+            if fresh:
+                st.markdown("**決まったこと・やることの根拠（元の発言）**")
+                for item in [*digest["decisions"], *digest["todos"]]:
+                    quotes = [f"　　{n}. {sentences[n - 1]}" for n in item["根拠"] if 0 < n <= len(sentences)]
+                    st.text("\n".join(["・" + item["内容"], *(quotes or ["　　（根拠の発言が示されていません）"])]))
+        if fresh:
+            _render_digest_share(customer, meeting, paths, mode, record, sentences)
+    if reader is None:
+        return
+    may_make = record is None or st.checkbox("要約を作り直す", key=f"digest_redo_{rid}_{(record or {}).get('created_at')}")
+    if st.button("要約・5欄・やることを作る", key=f"digest_make_{rid}", disabled=not may_make):
+        try:
+            _count_trusted_call(paths, mode, reader_name)
+            with st.spinner("全文を読んで作っています（数分かかることがあります）"):
+                made = make_digest(sentences, reader=reader, previous=record)
+                save_digest(path, made)  # 画面に触れる前に保存する
+        except (CloudMemoError, MacAppError, OSError) as exc:
+            st.error(escape_label(str(exc)))
+        else:
+            for key in [k for k in st.session_state if str(k).startswith((f"todo_{path.parent.name}_{path.stem}_", f"digest_share_{rid}"))]:
+                del st.session_state[key]
+            st.rerun()
+
+
+def _render_digest_share(customer: dict, meeting: dict, paths: MacAppPaths, mode: str, record: dict, sentences: list[str]) -> None:
+    """要約と5欄を伏せて見せ、人が確かめたら、ほかのAIが読む share/進行メモ/ に渡す."""
+    rid, customer_id = meeting["record_id"], customer["customer_id"]
+    if not st.checkbox("ほかのAIに渡す（伏せた要約と5欄）", key=f"digest_share_{rid}_open"):
+        return
+    digest = record["digest"]
+    state_key = f"digest_share_{rid}_candidates"
+    try:
+        require_review_mode(mode)
+        name_dict, common_pass = load_review_dicts(name_dict_path(paths, mode, customer_id), common_dict_path(paths, mode))
+        held = st.session_state.get(state_key)
+        if held is None or held[0] != record["created_at"]:
+            python_path, script_path = ginza_paths(paths)
+            with st.spinner("名前と会社名を探しています（この PC の中だけ）"):
+                # 全文とまとめの両方から探す（決まりと GiNZA）
+                found = prepare_review(
+                    [*sentences, *(text for _, text in digest_lines(digest))],
+                    dict_path=name_dict_path(paths, mode, customer_id),
+                    mode=mode,
+                    ginza_runner=lambda t: run_ginza(
+                        t, python_path=python_path, script_path=script_path, timeout=GINZA_TIMEOUT_SECONDS
+                    ),
+                    company_name=customer["display_name"],
+                    aliases=list(customer.get("aliases") or []),
+                    common_path=common_dict_path(paths, mode),
+                )
+            if found.ginza_error:
+                st.error(escape_label(found.ginza_error) + " GiNZA が動かないあいだは、ほかのAIに渡せません。")
+                return
+            held = (record["created_at"], [(c.term, c.kind) for c in found.candidates if c.kind in MASK_KINDS])
+            st.session_state[state_key] = held
+    except (NameReviewError, NameDictError, OSError) as exc:
+        st.error(escape_label(str(exc)))
+        return
+    terms = [(t, k) for t, k in terms_for_digest(digest, name_dict, held[1]) if t not in common_pass]
+    body = "\n".join(text for _, text in digest_lines(digest))
+    confirmed = {t for t, _ in name_dict.mask_terms()}
+    optional = [t for t, _ in terms if t in body and t not in confirmed]
+    keep = st.multiselect(
+        "伏せなくてよい言葉（普通の言葉まで伏せているとき）", optional, key=f"digest_share_{rid}_keep"
+    )
+    more = st.text_input("追加で伏せる言葉（読点で区切る）", key=f"digest_share_{rid}_more")
+    added = [w.strip() for w in re.split(r"[、,，]", more) if w.strip()]
+    use = [(t, k) for t, k in terms if t not in keep] + [(w, KIND_ORG) for w in added]
+    plain, _ = mask_digest(digest, use, confirmed={*confirmed, *added}, company_name=customer["display_name"],
+                           aliases=list(customer.get("aliases") or []))
+    tagged = [i for i, (_, text) in enumerate(plain, start=1) if "の事情〉" in text]
+    shown = st.multiselect(
+        "体調・家族の話ではない行（〈事情〉の札を外す）", tagged,
+        format_func=lambda i: escape_label(f"{i}. {plain[i - 1][1][:40]}"), key=f"digest_share_{rid}_show",
+    ) if tagged else []
+    masked, _ = mask_digest(digest, use, confirmed={*confirmed, *added}, company_name=customer["display_name"],
+                            aliases=list(customer.get("aliases") or []), show_circumstances=shown)
+    text = share_text(masked)
+    st.caption(f"渡すのは次の{len(masked)}行だけです。本名・会社名が残っていないか見てください。")
+    with st.container(border=True):
+        st.text(text)
+    labels = load_share_labels(status_local_dir_for_mode(paths, mode) / "share-labels.json")
+    label = labels.get(customer_id)
+    if label is None:
+        st.info("先に、下の「進行の状態」で共有用の呼び名を決めてください。")
+        return
+    # 中身が変わったら、確かめた印も外れるようにする
+    read = st.checkbox("上の全部を読んで、伏せ漏れがないことを確かめた", key=f"digest_share_{rid}_read_{source_digest([text])[:16]}")
+    if st.button("ほかのAIに渡す", key=f"digest_share_{rid}_go", disabled=not read):
+        try:
+            target = share_memo(
+                share_dir_for_mode(paths, mode), label,
+                {"shared": text, "created_at": record["created_at"], "reader_model": record["reader_model"]},
+                record_id=rid, meeting_date=_meeting_date(meeting), shared_at=jst_now(),
+            )
+        except (CloudMemoError, MacAppError, OSError) as exc:
+            st.error(escape_label(str(exc)))
+        else:
+            st.success("渡しました: share/" + escape_label(str(target.relative_to(share_dir_for_mode(paths, mode)))))
 
 
 def _meeting_body(meeting: dict) -> str:
@@ -889,10 +1136,11 @@ def render_customer(store: CustomerStore, paths: MacAppPaths, mode: str) -> None
 
     st.header("案件ファイル")
     st.subheader(escape_label(customer["display_name"]))
+    render_history(store, customer, paths, mode)
     render_drafts(store, customer_id)
     render_records(store, customer_id)
     render_manual_note(store, customer_id)
-    render_case_question(store, customer_id, paths)
+    render_case_question(store, customer_id, paths, mode)
     render_progress_status(store, customer_id, paths, mode)
 
 
@@ -1604,6 +1852,8 @@ def main() -> None:
     screen = st.session_state.shokoban_screen
     if screen == "customer":
         render_customer(store, paths, mode)
+    elif screen == "todos":
+        render_todos(store, paths, mode)
     elif screen == "names":
         render_names(store, paths, mode)
     elif screen == "send":

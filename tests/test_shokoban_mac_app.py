@@ -433,7 +433,7 @@ def test_ask_shows_answer_and_saves_nothing(
     assert list(app.exception) == []
     # 答えは Markdown ではなく、素のテキストとして出す。
     assert any(
-        message.value == "答え: 見積もりの返事待ちです。" for message in app.text
+        message.value == "見積もりの返事待ちです。" for message in app.text
     )
     assert any(
         message.value == "使った記録: 2026-11-05 打合せ" for message in app.text
@@ -460,7 +460,7 @@ def test_answer_can_be_added_as_a_note_only_after_checking(
     assert list(app.exception) == []
     assert app.button(key="add_answer_note").disabled
 
-    app.checkbox(key="answer_note_checked").check().run()
+    app.checkbox(key="answer_note_checked_1").check().run()
     assert not app.button(key="add_answer_note").disabled
     click(app, "add_answer_note")
 
@@ -1019,3 +1019,59 @@ def test_llm_screen_shows_status_alias_and_stop_button(
     assert alias_select.value == "fake-model"
     assert set(alias_select.options) == {"fake-small", "fake-model"}
     assert app.session_state.mac_llm_alias == "fake-model"
+
+
+# --- 要約つきの履歴・やること・ほかのAIに渡す ---------------------------------
+
+
+DIGEST_REPLY = {
+    "summary": "高梨さんが写真を送る。",
+    "details": [],
+    "decisions": [{"内容": "チラシは両面にする", "根拠": [1]}],
+    "todos": [{"内容": "写真を送る", "担当": "高梨", "期限": "金曜", "根拠": [1]}],
+    "columns": {"困りごと": [{"内容": "架空みらい銀行への振込が手間", "根拠": [1]}]},
+    "names": [{"語": "高梨", "種類": "人名"}, {"語": "架空みらい銀行", "種類": "社名"}],
+}
+
+
+def test_history_todos_and_masked_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    work = make_work_dir(tmp_path)
+    use_env(monkeypatch, work, "real")
+    monkeypatch.setenv("SHOKOBAN_REVIEW_REAL", "1")
+    monkeypatch.setenv("SHOKOBAN_TRUSTED_READER", "fake")
+    store, customer = seed_store(work)
+    cid = customer["customer_id"]
+    meeting = add_confirmed(store, cid, details="高梨さんが写真を送る。架空みらい銀行への振込が手間。")
+    rid = meeting["record_id"]
+    app = run_app()
+    open_customer(app, cid)
+    save_shared_label(app, cid, "A店")
+    reply = mock.patch(
+        "shokoban.trusted_digest.fake_digest_reply", return_value=json.dumps(DIGEST_REPLY, ensure_ascii=False)
+    )
+    with reply:
+        click(app, f"digest_make_{rid}")
+    assert any(t.value == "高梨さんが写真を送る。" for t in app.text)
+
+    # GiNZA が動かないときは渡せない
+    with mock.patch("shokoban.name_review.run_ginza", side_effect=RuntimeError("x")):
+        app.checkbox(key=f"digest_share_{rid}_open").check().run()
+    assert any("渡せません" in e.value for e in app.error)
+    with mock.patch("shokoban.name_review.run_ginza", return_value=[]):
+        app.run()
+        assert app.button(key=f"digest_share_{rid}_go").disabled
+        read = next(c for c in app.checkbox if str(c.key).startswith(f"digest_share_{rid}_read_"))
+        read.check().run()
+        click(app, f"digest_share_{rid}_go")
+    shared = [p for p in (work / "share" / "進行メモ" / "A店").iterdir()]
+    text = shared[0].read_text(encoding="utf-8")
+    assert len(shared) == 1 and "チラシは両面にする" in text and "〈名前1〉" in text
+    assert "高梨" not in text and "架空みらい銀行" not in text and "山田商事" not in text
+
+    click(app, "nav_todos")
+    assert any("写真を送る" in t.value for t in app.text)
+    app.checkbox(key=f"todo_{cid}_{rid}_0").check().run()
+    assert list(app.exception) == []
+    assert not any("写真を送る" in t.value for t in app.text)
+    app.checkbox(key="todos_show_done").check().run()
+    assert any("写真を送る" in t.value for t in app.text)

@@ -2533,6 +2533,51 @@ def mask_r3(
     )
 
 
+def mask_lines(
+    lines: Sequence[str],
+    *,
+    company_name: str = "",
+    aliases: Sequence[str] = (),
+    extra_terms: Sequence[tuple[str, str]] = (),
+    dict_terms: Collection[str] = (),
+    show_circumstances: Collection[int] = (),
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """要約・5欄のような **短くまとめた行** を伏せる。``(伏せた行, 番号つきの札と元の語)``.
+
+    文字起こし向けの ``mask_r3`` は、手がかりのある文の前後を区間ごと伏せる。まとめた行は1行ずつ
+    独立しているので、区間は作らず、名前・社名・連絡先・金額・数字は語だけ、体調は手がかりの所だけ、
+    家族の事情は節だけを伏せる。``show_circumstances``（1始まりの行番号）は、人が見て、体調・家族の
+    札が要らない（事業の話）と決めた行。名前・社名・金額などはその行でも伏せる。
+    """
+    if type(lines) is str:
+        raise ValueError("lines は行の並びで指定してください")
+    texts = [str(item) for item in lines]
+    terms = _company_terms(company_name, aliases)
+    names = collect_names(texts, terms)
+    extras = normalize_extra_terms(extra_terms, dict_terms)
+    numbers = NameNumbers()
+    out: list[str] = []
+    for index, text in enumerate(texts, start=1):
+        spans = numbers.relabel(text, _identity_spans(text, terms, names, extras))
+        if index not in show_circumstances:
+            cues = find_cues(text)
+            family = [c for c in cues if c.kind == KIND_FAMILY]
+            for begin, end, _ in split_clauses(text):
+                if not any(c.start < end and begin < c.end for c in family):
+                    continue
+                for other in [s for s in spans if s.start < end and begin < s.end]:
+                    begin, end = min(begin, other.start), max(end, other.end)
+                    spans.remove(other)
+                spans.append(_Span(begin, end, MASK_FAMILY, KIND_FAMILY))
+            spans.extend(_health_spans(cues, spans))
+        masked = _apply_spans(text, 0, spans)
+        left = _net_kinds(
+            _Rendered(text=masked, state="公開", kinds=[], route="", hint=()), company_name, aliases
+        )
+        out.append(MASKED_SENTENCE if left else masked)
+    return tuple(out), numbers.pairs()
+
+
 def _previous_is_public(
     analyzed: Sequence[_Sentence], finished: Sequence[_Rendered], index: int
 ) -> bool:
