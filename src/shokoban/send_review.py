@@ -106,6 +106,7 @@ def prepare_send_review(
     tagger_model: str = "dry",
     tagger_note: str | None = None,
     ok_phrases: Iterable[str] = (),
+    number_names: bool = False,
 ) -> SendReview:
     """送るときと同じ伏せ方で伏せ、目立たせる文を選ぶ（``ok_phrases`` は「問題なし」で覚えた言い回し）."""
     if type(sentences) is str:
@@ -121,6 +122,7 @@ def prepare_send_review(
         aliases=aliases,
         extra_terms=terms_to_mask(name_dict, candidates),
         dict_terms=dict_terms_to_mask(name_dict),
+        number_names=number_names,
     )
     records = sorted(result.records, key=lambda record: record.sent)
     masked = [record.text for record in records]

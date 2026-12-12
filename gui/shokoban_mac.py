@@ -106,6 +106,18 @@ from shokoban.cloud_memo import (
     share_memo_path,
     split_memo_sections,
 )
+from shokoban.cloud_minutes import (
+    fake_minutes_reply,
+    load_minutes,
+    make_minutes,
+    minutes_path,
+    minutes_text,
+    restored_minutes,
+    save_edited_minutes,
+    save_minutes,
+)
+from shokoban.mask_r3 import without_numbers
+from shokoban.reader_stage5 import ReaderReply
 from shokoban.assemble_r3 import F_PATH, F_UNDECIDED, speaker_mark
 from shokoban.name_review import (
     CHOICE_LABELS,
@@ -157,7 +169,8 @@ st.markdown(
     <style>
     .block-container {
         max-width: 1120px;
-        padding-top: 2rem;
+        /* Streamlit の上の帯（高さ 3.75rem）に先頭の行が隠れないようにする */
+        padding-top: 4.75rem;
     }
     div[data-testid="stButton"] > button {
         min-height: 2.8rem;
@@ -169,7 +182,7 @@ st.markdown(
     }
     @media (max-width: 600px) {
         .block-container {
-            padding: 1rem 0.8rem;
+            padding: 4.5rem 0.8rem 1rem;
         }
         div[data-testid="stHorizontalBlock"] {
             flex-wrap: wrap;
@@ -1146,11 +1159,12 @@ def render_send(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
                     tagger_model=tagger_model,
                     tagger_note=note,
                     ok_phrases=load_ok_phrases(ok_phrases_path(paths, mode)),
+                    number_names=True,
                 )
         except (SendReviewError, NameReviewError, NameDictError, CustomerStoreError, OSError) as exc:
             st.error(escape_label(str(exc)))
         else:
-            for key in [k for k in st.session_state if str(k).startswith(("send_hide_", "send_ok_", "send_word_", "send_review_read_all", "cloud_memo_edit_"))]:
+            for key in [k for k in st.session_state if str(k).startswith(("send_hide_", "send_ok_", "send_word_", "send_review_read_all", "cloud_memo_edit_", "minutes_edit_"))]:
                 del st.session_state[key]
             st.session_state.send_review = {"record_id": draft["record_id"], "review": review}
 
@@ -1214,6 +1228,12 @@ def render_send(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
         final = final_masked(review, hide)  # クラウドに送る中身全体
         approved = check_payload_approval(path, final)
         saved = load_approval(path)
+        if not approved and saved is not None:
+            # 名前の札に番号を付ける前に確認済みにした打ち合わせは、番号なしの同じ中身で照らす
+            # （前に作った5欄がそのまま見られる。送るのも確認した番号なしの中身）
+            plain = without_numbers(final)
+            if check_payload_approval(path, plain):
+                final, approved = plain, True
     except SendReviewError as exc:
         st.error(escape_label(str(exc)))
         return
@@ -1260,6 +1280,7 @@ def render_send(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
         else:
             st.rerun()
 
+    _render_minutes(paths, mode, draft, final, path, approved)
     _render_cloud_memo(paths, mode, draft, final, path, approved)
 
 
@@ -1297,6 +1318,98 @@ def _show_memo_sections(text: str) -> None:
         else:
             st.text(title)
             st.text(body)
+
+
+def _show_minutes(minutes: dict, sentences: list[str]) -> None:
+    """要約を出す。本文は ``st.text`` と表だけで、Markdown にしない。根拠は手元の元の文."""
+
+    def evidence(item: dict) -> None:
+        lines = [f"{n}. {sentences[n - 1]}" for n in item["根拠"] if 0 < n <= len(sentences)]
+        st.text("・" + item["内容"])
+        st.text("\n".join("　　" + line for line in lines) if lines else "　　（根拠の文がありません。元の記録で確かめてください）")
+
+    st.text("■ 要約")
+    st.text(minutes["summary"])
+    st.text(f"■ 決まったこと（{len(minutes['decisions'])}）")
+    st.text("\n".join("・" + item["内容"] for item in minutes["decisions"]) or "なし")
+    st.text(f"■ ToDo（{len(minutes['todos'])}）")
+    if minutes["todos"]:
+        st.dataframe(
+            [{key: item[key] for key in ("内容", "担当", "期限")} for item in minutes["todos"]],
+            hide_index=True,
+            width="stretch",
+        )
+    else:
+        st.text("なし")
+    with st.expander(f"詳細（{len(minutes['details'])}）"):
+        st.text("\n".join("・" + item for item in minutes["details"]) or "なし")
+    with st.expander("根拠の発言（元の文。この PC の中だけ）"):
+        for item in [*minutes["decisions"], *minutes["todos"]]:
+            evidence(item)
+
+
+def _render_minutes(paths: MacAppPaths, mode: str, draft: dict, final, approval_file: Path, approved: bool) -> None:
+    """要約を作る（読む役）: 確認済みの中身だけを送り、名前は手元で戻して出す."""
+    st.subheader("要約を作る")
+    try:
+        reader, reader_name = cloud_reader_from_env()
+        target = minutes_path(paths, mode, draft["customer_id"], draft["record_id"])
+        record = load_minutes(target)
+    except (CloudMemoError, SendReviewError) as exc:
+        st.error(escape_label(str(exc)))
+        return
+    if reader is None:
+        st.info("読む役は止めてあります（環境変数 SHOKOBAN_CLOUD_READER で有効にします）。")
+        return
+    if not approved:
+        st.caption("先に「確認済みにする」を押してください。確認した中身だけを送ります。")
+        return
+    if reader_name == READER_FAKE:
+        reader = lambda prompt: ReaderReply(text=fake_minutes_reply(prompt), model=READER_FAKE)  # noqa: E731
+    st.caption(f"読む役: {escape_label(reader_name)}。送るのは伏せた文だけです。名前はこの PC の中で戻します。")
+    if not final.name_labels:
+        st.caption("番号なしで確認済みの打ち合わせです。担当者を名前で出すには、もう一度「確認済みにする」を押してください。")
+    rid = draft["record_id"]
+    digest = payload_digest(final)
+    may_make = True
+    if record is not None:
+        label = "要約をもう一度作る（読む役をもう一度呼びます"
+        label += "。人が直した版は消えます）" if record.get("edited") else "）"
+        may_make = st.checkbox(label, key=f"minutes_redo_{rid}_{record.get('created_at', '')}")
+    if st.button("この内容で要約を作る", key="minutes_make", disabled=not may_make):
+        try:
+            if reader_name != READER_FAKE:
+                reserve_reader_call(usage_path(paths, mode), jst_now().strftime("%Y-%m"), monthly_limit())
+            with st.spinner("読む役に送って、要約を作っています"):
+                made = make_minutes(final, approval_file=approval_file, reader=reader)
+                save_minutes(target, made)  # 画面に触れる前に保存する（5欄と同じ）
+        except (CloudMemoError, SendReviewError, MacAppError, OSError) as exc:
+            st.error(escape_label(str(exc)))
+        else:
+            st.session_state.pop(f"minutes_edit_{rid}", None)
+            st.rerun()
+    if record is None:
+        return
+    if record.get("payload_sha256") != digest:
+        st.warning("この要約は、今と違う中身から作ったものです。")
+    if record.get("dropped"):
+        st.warning(f"形が違って読めなかった項目が{int(record['dropped'])}件あります。")
+    minutes = restored_minutes(record)
+    edited = record.get("edited")
+    if edited:
+        st.caption("人が直した版を表示しています。")
+        st.text(edited)
+    else:
+        _show_minutes(minutes, meeting_sentences(draft) if record.get("payload_sha256") == digest else [])
+    with st.expander("要約を直す"):
+        text = st.text_area("要約（直して保存できます）", value=edited or minutes_text(minutes), height=360, key=f"minutes_edit_{rid}")
+        if st.button("要約を保存", key="minutes_save"):
+            try:
+                save_edited_minutes(target, text)
+            except (CloudMemoError, OSError) as exc:
+                st.error(escape_label(str(exc)))
+            else:
+                st.rerun()
 
 
 def _render_cloud_memo(paths: MacAppPaths, mode: str, draft: dict, final, approval_file: Path, approved: bool) -> None:
