@@ -9,7 +9,7 @@
 real は ``<WORK>/store/``、synthetic は ``<WORK>/store-synthetic/`` を使う。
 架空顧客の種まき（seed）はしない。
 
-画面は6つ:「案件一覧」「案件ファイル」「やること」「名前の確認」「送る前の確認」「手元AI」。
+画面は6つ:「案件一覧」「案件ファイル」「やること」「名前の確認」「送る前の確認」「AIの設定」。
 「名前の確認」「送る前の確認」は、本番データ（real）では ``SHOKOBAN_REVIEW_REAL=1`` のときだけ開く。
 
 外から来た文字（手元AIの答え・お客様名・題・見出し・根拠・使った記録）は、
@@ -176,7 +176,7 @@ SCREENS = (
     ("todos", "やること"),
     ("names", "名前の確認"),
     ("send", "送る前の確認"),
-    ("llm", "手元AI"),
+    ("llm", "AIの設定"),
 )
 IMPORT_STATUS_LABELS = {
     STATUS_IMPORTED: "取り込み",
@@ -567,7 +567,7 @@ def render_case_question(store: CustomerStore, customer_id: str, paths: MacAppPa
         st.error(escape_label(str(exc)))
         return
     st.caption(
-        ("答えるAI: " + escape_label(name) if reader is not None else "答えるAI: 手元AI")
+        ("答えるAI: " + escape_label(name) if reader is not None else "答えるAI: この Mac の中のAI（手元AI）")
         + "。このお客様の、確定済みの打ち合わせとメモだけを見て答えます。"
     )
     chats = st.session_state.setdefault("shokoban_chats", {})
@@ -1780,7 +1780,19 @@ def _render_share_memo(paths: MacAppPaths, mode: str, draft: dict, mpath: Path) 
 
 
 def render_llm(paths: MacAppPaths) -> None:
-    st.header("手元AI")
+    st.header("AIの設定")
+    st.subheader("全文を読むAI")
+    st.caption("要約・5欄・やることを作り、過去の打ち合わせへの質問に答えます。伏せていない全文を渡すのは、このAIだけです。")
+    try:
+        reader, reader_name = trusted_reader_from_env()
+    except CloudMemoError as exc:
+        st.error(escape_label(str(exc)))
+    else:
+        st.text(f"今の設定: {reader_name}")
+        if reader is None:
+            st.caption("決めるまでは、要約は作れません。質問には下の「この Mac の中のAI」が答えます。")
+    st.subheader("この Mac の中のAI（手元AI）")
+    st.caption("「名前の確認」で名前と会社名を探し、「進行の状態」を作ります。中身は外に出ません。")
     try:
         runtime_config = load_runtime_config(paths.runtime_config)
     except LLMRuntimeError as exc:
@@ -1790,7 +1802,7 @@ def render_llm(paths: MacAppPaths) -> None:
     status = runtime_status(runtime_config)
     if status["running"]:
         st.success("手元AIは動いています。")
-        st.text(f"別名: {status['alias'] or '不明'}")
+        st.text(f"動いているモデル: {status['alias'] or '不明'}")
     else:
         st.info("手元AIは止まっています。")
     if status["idle_seconds"] is not None:
@@ -1809,7 +1821,7 @@ def render_llm(paths: MacAppPaths) -> None:
     if current_alias not in aliases:
         current_alias = runtime_config.default_model
     chosen_alias = st.selectbox(
-        "手元AIのモデル",
+        "使うモデル",
         aliases,
         index=aliases.index(current_alias),
         key="mac_llm_alias_select",
