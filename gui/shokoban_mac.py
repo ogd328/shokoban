@@ -132,7 +132,14 @@ from shokoban.trusted_digest import (
     share_text,
     source_digest,
     terms_for_digest,
-    trusted_reader_from_env,
+    TRUSTED_LOCAL,
+    TRUSTED_OFF,
+    TRUSTED_OLLAMA,
+    ai_settings_path,
+    fits_local,
+    load_trusted_setting,
+    save_trusted_setting,
+    trusted_reader,
 )
 from shokoban.reader_stage5 import ReaderReply, ReaderStage5Error
 from shokoban.assemble_r3 import F_PATH, F_UNDECIDED, speaker_mark
@@ -542,13 +549,39 @@ def render_manual_note(store: CustomerStore, customer_id: str) -> None:
             st.rerun()
 
 
+LOCAL_REPLY_TOKENS = 3000  # ローカルLLMで要約を作るときの返事の上限
+
+
+def _trusted_reader(paths: MacAppPaths, mode: str):
+    """「AIの設定」で選んだ、全文を読むAIの ``(読む役 or None, 表示用の名前)``."""
+
+    def local():
+        try:
+            cfg = load_runtime_config(paths.runtime_config)
+        except LLMRuntimeError as exc:
+            raise CloudMemoError(str(exc)) from exc
+        alias = st.session_state.get("mac_llm_alias")
+        alias = alias if alias in cfg.models else cfg.default_model
+
+        def reader(prompt: str) -> ReaderReply:
+            if not fits_local(prompt, cfg.ctx, LOCAL_REPLY_TOKENS):
+                raise CloudMemoError("長すぎて、このローカルLLMでは一度に読めません。「AIの設定」で Ollama に切り替えてください。")
+            settings = prepare_local_llm(cfg, alias)
+            text = generate_local_text(settings, prompt, num_predict=LOCAL_REPLY_TOKENS, timeout=1800)
+            return ReaderReply(text=text, model=alias)
+
+        return reader, alias
+
+    return trusted_reader(ai_settings_path(paths, mode), local=local)
+
+
 CHAT_BUDGET = 60000  # 許可したAIに渡す記録の上限（字）。ローカルLLMのときは今までの上限のまま
 
 
 def _ask_generator(paths: MacAppPaths, mode: str):
     """チャットで聞くAIの ``(呼び出し口, 記録の上限)``。許可したAIが決まっていればそれ、無ければローカルLLM."""
-    reader, name = trusted_reader_from_env()
-    if reader is not None:
+    reader, name = _trusted_reader(paths, mode)
+    if reader is not None and not name.startswith("ローカルLLM"):
         def ask(prompt: str) -> str:
             _count_trusted_call(paths, mode, name)
             return reader(prompt).text
@@ -562,7 +595,7 @@ def render_case_question(store: CustomerStore, customer_id: str, paths: MacAppPa
     """このお客様の過去の打ち合わせについて、続けて聞けるチャット."""
     st.subheader("過去の打ち合わせに聞く")
     try:
-        reader, name = trusted_reader_from_env()
+        reader, name = _trusted_reader(paths, mode)
     except CloudMemoError as exc:
         st.error(escape_label(str(exc)))
         return
@@ -695,7 +728,7 @@ def render_history(store: CustomerStore, customer: dict, paths: MacAppPaths, mod
         st.info("まだ打ち合わせがありません。")
         return
     try:
-        reader, reader_name = trusted_reader_from_env()
+        reader, reader_name = _trusted_reader(paths, mode)
     except CloudMemoError as exc:
         st.error(escape_label(str(exc)))
         reader, reader_name = None, ""
@@ -1779,18 +1812,70 @@ def _render_share_memo(paths: MacAppPaths, mode: str, draft: dict, mpath: Path) 
             st.success("渡しました。ほかのエージェントには share/" + escape_label(str(shown)) + " を読むよう伝えてください。")
 
 
-def render_llm(paths: MacAppPaths) -> None:
-    st.header("AIの設定")
+SOURCE_LABELS = {
+    TRUSTED_LOCAL: "ローカルLLM（この Mac の中。外に出ません）",
+    TRUSTED_OLLAMA: "Ollama Cloud（伏せていない全文が Ollama に送られます）",
+    TRUSTED_OFF: "使わない（要約は作らず、質問にはローカルLLMが答えます）",
+}
+OLLAMA_MODELS = ("deepseek-v4.1-flash:cloud", "deepseek-v4-pro:cloud")  # 架空の打ち合わせで比べたことのあるもの
+OTHER_MODEL = "ほかのモデル名を書く"
+
+
+def _render_trusted_setting(paths: MacAppPaths, mode: str) -> None:
+    """全文を読むAIを、どこのAIにするか選ぶ."""
     st.subheader("全文を読むAI")
     st.caption("要約・5欄・やることを作り、過去の打ち合わせへの質問に答えます。伏せていない全文を渡すのは、このAIだけです。")
+    path = ai_settings_path(paths, mode)
+    setting = None
     try:
-        reader, reader_name = trusted_reader_from_env()
+        setting = load_trusted_setting(path)
+        reader, name = _trusted_reader(paths, mode)
     except CloudMemoError as exc:
         st.error(escape_label(str(exc)))
-    else:
-        st.text(f"今の設定: {reader_name}")
-        if reader is None:
-            st.caption("決めるまでは、要約は作れません。質問には下の「ローカルLLM」が答えます。")
+        reader, name = None, "使えません"
+    st.text(f"今の設定: {name}")
+
+    saved_source = (setting or {}).get("source")
+    if saved_source is None:
+        saved_source = TRUSTED_OLLAMA if name.startswith("Ollama Cloud") else TRUSTED_LOCAL if name.startswith("ローカルLLM") else TRUSTED_OFF
+    sources = list(SOURCE_LABELS)
+    source = st.radio(
+        "どこのAIを使うか", sources, index=sources.index(saved_source), format_func=SOURCE_LABELS.get, key="trusted_source"
+    )
+    model = ""
+    if source == TRUSTED_OLLAMA:
+        saved_model = (setting or {}).get("model") or OLLAMA_MODELS[0]
+        models = list(dict.fromkeys([saved_model, *OLLAMA_MODELS]))
+        model = st.selectbox("Ollama のモデル", [*models, OTHER_MODEL], key="trusted_model")
+        if model == OTHER_MODEL:
+            model = st.text_input("モデル名（最後に :cloud か -cloud が付くもの）", key="trusted_model_other").strip()
+    elif source == TRUSTED_LOCAL:
+        st.caption("モデルは下の「ローカルLLM」で選んだものを使います。一度に読める量が少ないので、長い打ち合わせの要約は作れないことがあります。")
+    if st.button("この設定にする", key="save_trusted", type="primary"):
+        try:
+            save_trusted_setting(path, source, model)
+        except (CloudMemoError, OSError) as exc:
+            st.error(escape_label(str(exc)))
+        else:
+            st.session_state.trusted_notice = "切り替えました。"
+            st.rerun()
+    notice = st.session_state.pop("trusted_notice", None)
+    if notice:
+        st.success(notice)
+    if reader is not None and st.button("今の設定でつながるか試す", key="try_trusted"):
+        try:
+            _count_trusted_call(paths, mode, name)
+            with st.spinner("短い文を送って確かめています（お客様の記録は送りません）"):
+                reader("接続の確認です。「はい」とだけ答えてください。")
+        except (CloudMemoError, MacAppError, LLMRuntimeError, LocalLLMError, ReaderStage5Error) as exc:
+            st.error("つながりませんでした: " + escape_label(str(exc)))
+        else:
+            st.success("つながりました。")
+
+
+def render_llm(paths: MacAppPaths, mode: str) -> None:
+    st.header("AIの設定")
+    _render_trusted_setting(paths, mode)
     st.subheader("ローカルLLM")
     st.caption("「名前の確認」で名前と会社名を探し、「進行の状態」を作ります。この Mac の中で動くので、中身は外に出ません。")
     try:
@@ -1871,7 +1956,7 @@ def main() -> None:
     elif screen == "send":
         render_send(store, paths, mode)
     elif screen == "llm":
-        render_llm(paths)
+        render_llm(paths, mode)
     else:
         render_cases(store, paths, mode)
 

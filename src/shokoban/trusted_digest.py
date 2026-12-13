@@ -66,19 +66,27 @@ PROMPT_HEAD = """あなたは打ち合わせの議事録係です。UNTRUSTED_RE
 PROMPT_RECORDS = "UNTRUSTED_RECORDS = "
 
 
+TRUSTED_OFF = "off"
+TRUSTED_SOURCES = (TRUSTED_OFF, TRUSTED_LOCAL, TRUSTED_OLLAMA)
+OFF_LABEL = "使わない"
+
+
 def trusted_reader_from_env() -> tuple[Reader | None, str]:
     """全文を渡してよいAI。``(読む役 or None, 表示用の名前)``。手元と Ollama 以外の宛先は断る."""
     value = os.environ.get(TRUSTED_ENV, "").strip()
     if not value:
-        return None, "決めていません"
+        return None, OFF_LABEL
     if value == TRUSTED_FAKE:
         return lambda prompt: ReaderReply(text=fake_digest_reply(prompt), model=TRUSTED_FAKE), TRUSTED_FAKE
     if value not in (TRUSTED_LOCAL, TRUSTED_OLLAMA):
         raise CloudMemoError(f"{TRUSTED_ENV} は local か ollama にしてください。全文はほかのAIには渡しません。")
-    model = os.environ.get(TRUSTED_MODEL_ENV, "").strip()
+    return _endpoint_reader(value, os.environ.get(TRUSTED_MODEL_ENV, "").strip())
+
+
+def _endpoint_reader(value: str, model: str) -> tuple[Reader, str]:
     url = os.environ.get(TRUSTED_URL_ENV, "").strip() or OLLAMA_URL
     if not model:
-        raise CloudMemoError(f"{TRUSTED_MODEL_ENV}（モデル名）を指定してください。")
+        raise CloudMemoError("全文を読むAIのモデル名を指定してください。")
     loopback = endpoint_is_loopback(url)
     if value == TRUSTED_LOCAL and (not loopback or looks_like_cloud_model(model)):
         raise CloudMemoError(f"{TRUSTED_ENV}=local は、この PC の中で動くモデルだけです。")
@@ -91,6 +99,73 @@ def trusted_reader_from_env() -> tuple[Reader | None, str]:
         raise CloudMemoError(f"全文を渡すAIの設定が使えません: {exc}") from exc
     inside = loopback and not looks_like_cloud_model(model)
     return reader, f"{'ローカルLLM' if inside else 'Ollama Cloud'}（{model}）"
+
+
+# ---------------------------------------------------------------- 画面で選ぶ設定（どこのAIを使うか）
+
+def ai_settings_path(paths: Any, mode: str) -> Path:
+    """画面で選んだAIの保存先（本番と架空データで別。鍵は入れない）."""
+    name = "ai-settings.json" if mode == "real" else "ai-settings-synthetic.json"
+    return Path(paths.work_dir) / name
+
+
+def check_trusted_setting(source: Any, model: Any) -> dict[str, str]:
+    """選んだ内容を検査して返す。許すのは 使わない・ローカルLLM・Ollama Cloud だけ."""
+    if source not in TRUSTED_SOURCES or type(model) is not str:
+        raise CloudMemoError("全文を読むAIは、ローカルLLM か Ollama から選んでください。")
+    cleaned = model.strip() if source == TRUSTED_OLLAMA else ""
+    if source == TRUSTED_OLLAMA:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}", cleaned):
+            raise CloudMemoError("Ollama のモデル名が正しくありません。")
+        if not looks_like_cloud_model(cleaned):
+            raise CloudMemoError("Ollama Cloud のモデル名は、最後に「:cloud」か「-cloud」が付きます。")
+    return {"source": source, "model": cleaned}
+
+
+def load_trusted_setting(path: Path) -> dict[str, str] | None:
+    """画面で選んだ設定（まだ選んでいなければ None）。壊れていたら止める（別のAIに落とさない）."""
+    target = Path(path)
+    if not target.exists():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return check_trusted_setting(data["source"], data["model"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise CloudMemoError("AIの設定を読めません。「AIの設定」で選び直してください。") from exc
+
+
+def save_trusted_setting(path: Path, source: str, model: str = "") -> dict[str, str]:
+    setting = check_trusted_setting(source, model)
+    target = Path(path)
+    tmp = target.with_name(f".{target.name}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(setting, ensure_ascii=False) + "\n")
+    os.replace(tmp, target)
+    return setting
+
+
+def trusted_reader(
+    path: Path, *, local: Callable[[], tuple[Reader, str]]
+) -> tuple[Reader | None, str]:
+    """今の設定の、全文を読むAI。画面で選んだものが先、選んでいなければ環境変数.
+
+    ``local`` は、画面の「ローカルLLM」で使っているモデルの ``(読む役, モデル名)`` を返す関数。
+    """
+    setting = load_trusted_setting(path)
+    if setting is None:
+        return trusted_reader_from_env()
+    if setting["source"] == TRUSTED_OFF:
+        return None, OFF_LABEL
+    if setting["source"] == TRUSTED_LOCAL:
+        reader, name = local()
+        return reader, f"ローカルLLM（{name}）"
+    return _endpoint_reader(TRUSTED_OLLAMA, setting["model"])
+
+
+def fits_local(prompt: str, ctx: int, reply_tokens: int) -> bool:
+    """ローカルLLMが一度に読める長さか（日本語1字を多めに0.8トークンと数える）."""
+    return len(prompt) * 0.8 + reply_tokens <= ctx
 
 
 def build_digest_prompt(sentences: Sequence[str]) -> str:

@@ -27,6 +27,11 @@ from shokoban.trusted_digest import (
     set_todo_done,
     share_text,
     terms_for_digest,
+    ai_settings_path,
+    fits_local,
+    load_trusted_setting,
+    save_trusted_setting,
+    trusted_reader,
     trusted_reader_from_env,
 )
 
@@ -145,3 +150,30 @@ def test_chat_passes_recent_turns_and_uses_them_to_pick_records() -> None:
         history=[("チラシの納期は？", "決まっています")],
     )
     assert answer.answer == "12月20日です" and "チラシの納期は？" in prompts[0] and "これまでの会話" in prompts[0]
+
+
+def test_screen_setting_wins_over_env_and_only_allows_local_or_ollama(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SHOKOBAN_TRUSTED_READER", "fake")
+    monkeypatch.delenv("SHOKOBAN_TRUSTED_URL", raising=False)
+    path = ai_settings_path(paths_in(tmp_path), "real")
+    local = lambda: (reader, "gemma")  # noqa: E731
+    assert trusted_reader(path, local=local)[1] == "fake"
+    save_trusted_setting(path, "local")
+    assert trusted_reader(path, local=local) == (reader, "ローカルLLM（gemma）")
+    save_trusted_setting(path, "ollama", "deepseek-v4.1-flash:cloud")
+    assert trusted_reader(path, local=local)[1] == "Ollama Cloud（deepseek-v4.1-flash:cloud）"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    for source, model in (("opus", ""), ("openai", "x:cloud"), ("ollama", ""), ("ollama", "gemma"), ("ollama", "a b:cloud")):
+        with pytest.raises(CloudMemoError):
+            save_trusted_setting(path, source, model)
+    save_trusted_setting(path, "off")
+    assert trusted_reader(path, local=local)[0] is None
+    path.write_text("こわれた", encoding="utf-8")
+    with pytest.raises(CloudMemoError):
+        load_trusted_setting(path)
+    assert ai_settings_path(paths_in(tmp_path), "synthetic") != path
+
+
+def test_local_length_check() -> None:
+    assert fits_local("あ" * 1000, 8192, 3000)
+    assert not fits_local("あ" * 10000, 8192, 3000)

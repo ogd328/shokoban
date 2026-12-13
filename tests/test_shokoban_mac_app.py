@@ -1075,3 +1075,28 @@ def test_history_todos_and_masked_share(tmp_path: Path, monkeypatch: pytest.Monk
     assert not any("写真を送る" in t.value for t in app.text)
     app.checkbox(key="todos_show_done").check().run()
     assert any("写真を送る" in t.value for t in app.text)
+
+
+def test_trusted_ai_can_be_switched_on_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    work = make_work_dir(tmp_path)
+    use_env(monkeypatch, work, "real")
+    monkeypatch.setenv("SHOKOBAN_REVIEW_REAL", "1")
+    for name in ("SHOKOBAN_TRUSTED_READER", "SHOKOBAN_TRUSTED_URL", "SHOKOBAN_TRUSTED_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    store, customer = seed_store(work)
+    meeting = add_confirmed(store, customer["customer_id"], details="長い打ち合わせの文です。\n" * 900)
+    app = run_app()
+    click(app, "nav_llm")
+    assert any(t.value == "今の設定: 使わない" for t in app.text)
+    app.radio(key="trusted_source").set_value("ollama").run()
+    click(app, "save_trusted")
+    assert any(t.value == "今の設定: Ollama Cloud（deepseek-v4.1-flash:cloud）" for t in app.text)
+    app.radio(key="trusted_source").set_value("local").run()
+    click(app, "save_trusted")
+    assert any(t.value == "今の設定: ローカルLLM（fake-model）" for t in app.text)
+
+    # ローカルLLMに入りきらない長さは、途中で切らずに断る
+    click(app, "nav_cases")
+    open_customer(app, customer["customer_id"])
+    click(app, f"digest_make_{meeting['record_id']}")
+    assert any("長すぎて" in e.value for e in app.error)
