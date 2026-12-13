@@ -1,4 +1,4 @@
-"""案件ファイル（1人のお客様の記録）について、手元AIに聞く.
+"""案件ファイル（1人のお客様の記録）について、ローカルLLMに聞く.
 
 材料はその顧客の**確定済み**の打ち合わせと現在の情報だけ。他の顧客の記録は
 絶対に混ぜない。長い記録は ``long_text.split_text`` で片に分け、質問の
@@ -46,7 +46,7 @@ class CaseChatError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class CaseAnswer:
-    """手元AIの答えと、材料に使った記録の見出し."""
+    """ローカルLLMの答えと、材料に使った記録の見出し."""
 
     answer: str
     used: list[str] = field(default_factory=list)
@@ -150,7 +150,7 @@ def answer_case_question(
 ) -> CaseAnswer:
     """案件ファイルについて質問し、答えを返す（保存はしない）.
 
-    ``generate`` は手元AIか、全文を渡してよいと許可したAIの呼び出し口。``history`` は同じお客様との
+    ``generate`` はローカルLLMか、全文を渡してよいと許可したAIの呼び出し口。``history`` は同じお客様との
     これまでの（質問, 答え）。続きの質問（「その期限は？」など）の意味を取るために、新しい方から数件を渡す。
     """
     if type(question) is not str:
@@ -161,7 +161,7 @@ def answer_case_question(
     if len(cleaned) > QUESTION_MAX_CHARS:
         raise CaseChatError(f"質問は{QUESTION_MAX_CHARS}字以内にしてください")
     if not callable(generate):
-        raise CaseChatError("手元AIの呼び出し口がありません")
+        raise CaseChatError("ローカルLLMの呼び出し口がありません")
 
     records = _records(store, customer_id)
     recent = [(str(q), str(a)) for q, a in history][-HISTORY_TURNS:]
@@ -172,7 +172,7 @@ def answer_case_question(
 
     raw = generate(prompt)
     if type(raw) is not str or not raw.strip():
-        raise CaseChatError("手元AIの答えが空です")
+        raise CaseChatError("ローカルLLMの答えが空です")
 
     used: list[str] = []
     for chunk in selected:

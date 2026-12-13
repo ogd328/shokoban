@@ -801,7 +801,7 @@ def test_names_screen_shows_llm_error_and_keeps_going(tmp_path: Path, monkeypatc
     ), mock.patch("shokoban.name_review.run_ginza", return_value=GINZA_ITEMS):
         open_names(app)
         app.button(key="name_review_run").click().run()
-    assert any("手元AIの候補は出せませんでした" in w.value for w in app.warning)
+    assert any("ローカルLLMの候補は出せませんでした" in w.value for w in app.warning)
     assert any(r.key.endswith("_中村") for r in app.radio)
 
 

@@ -1,4 +1,4 @@
-"""書庫番の画面（実用版）が使う保存先・手元AI・下書きの一覧.
+"""書庫番の画面（実用版）が使う保存先・ローカルLLM・下書きの一覧.
 
 ``SHOKOBAN_WORK_DIR`` があるときだけ実用版として動く。保存先は
 作業フォルダの決まった場所（store-synthetic / inbox / outbox / outbox-held /
@@ -150,12 +150,12 @@ def prepare_local_llm(
     *,
     ensure: Callable[[RuntimeConfig, str | None], str] = llm_runtime.ensure_running,
 ) -> LocalLLMSettings:
-    """手元AIを（必要なら起こして）使い、その別名の設定を返す.
+    """ローカルLLMを（必要なら起こして）使い、その別名の設定を返す.
 
     LLMRuntimeError はそのまま上げる。画面がメッセージを表示して止まる。
     """
     if not isinstance(cfg, RuntimeConfig):
-        raise LLMRuntimeError("手元AIの設定が不正です")
+        raise LLMRuntimeError("ローカルLLMの設定が不正です")
     model = ensure(cfg, alias)
     return LocalLLMSettings(provider=LOCAL_LLM_PROVIDER, model=model)
 
@@ -176,9 +176,9 @@ def _read_alias(alias_path: Path) -> str | None:
 
 
 def runtime_status(cfg: RuntimeConfig) -> dict[str, Any]:
-    """手元AIの状態（実プロセスは起動しない）."""
+    """ローカルLLMの状態（実プロセスは起動しない）."""
     if not isinstance(cfg, RuntimeConfig):
-        raise LLMRuntimeError("手元AIの設定が不正です")
+        raise LLMRuntimeError("ローカルLLMの設定が不正です")
     ledger = llm_runtime.current_ledger(cfg)
     return {
         "running": ledger is not None,
@@ -428,7 +428,7 @@ def save_status_record(
 ) -> Path:
     """結果と根拠を 0600 の JSON に保存する（根拠は手元にだけ残す）.
 
-    ``inferred`` には、人が直す前の手元AIの値を入れる。修正して共有
+    ``inferred`` には、人が直す前のローカルLLMの値を入れる。修正して共有
     しても、元の値はこのファイル（ほかのエージェントは読まない）に残る。
     """
     checked = validate_status(status)

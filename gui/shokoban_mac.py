@@ -12,7 +12,7 @@ real は ``<WORK>/store/``、synthetic は ``<WORK>/store-synthetic/`` を使う
 画面は6つ:「案件一覧」「案件ファイル」「やること」「名前の確認」「送る前の確認」「AIの設定」。
 「名前の確認」「送る前の確認」は、本番データ（real）では ``SHOKOBAN_REVIEW_REAL=1`` のときだけ開く。
 
-外から来た文字（手元AIの答え・お客様名・題・見出し・根拠・使った記録）は、
+外から来た文字（ローカルLLMの答え・お客様名・題・見出し・根拠・使った記録）は、
 Markdown として解釈させない。本文は ``st.text``（``st.code``・``st.text_area``）で
 そのまま出し、ラベルに入れざるを得ない時だけ ``safe_text.escape_label`` を通す。
 ``st.markdown``・``st.write``・``st.info/success/warning/error`` には固定の文言だけ。
@@ -490,7 +490,7 @@ def render_records(store: CustomerStore, customer_id: str) -> None:
             st.text(meeting["details"])
             # 確定のあとで直したいとき: 下書きに戻し、上の「下書き」で直して、もう一度確定する
             reopen_checked = st.checkbox(
-                "下書きに戻して直す（もう一度確定するまで、手元AIに聞く・進行の状態には使われません）",
+                "下書きに戻して直す（もう一度確定するまで、ローカルLLMに聞く・進行の状態には使われません）",
                 key=f"reopen_checked_{meeting['record_id']}",
             )
             if st.button(
@@ -542,11 +542,11 @@ def render_manual_note(store: CustomerStore, customer_id: str) -> None:
             st.rerun()
 
 
-CHAT_BUDGET = 60000  # 許可したAIに渡す記録の上限（字）。手元AIのときは今までの上限のまま
+CHAT_BUDGET = 60000  # 許可したAIに渡す記録の上限（字）。ローカルLLMのときは今までの上限のまま
 
 
 def _ask_generator(paths: MacAppPaths, mode: str):
-    """チャットで聞くAIの ``(呼び出し口, 記録の上限)``。許可したAIが決まっていればそれ、無ければ手元AI."""
+    """チャットで聞くAIの ``(呼び出し口, 記録の上限)``。許可したAIが決まっていればそれ、無ければローカルLLM."""
     reader, name = trusted_reader_from_env()
     if reader is not None:
         def ask(prompt: str) -> str:
@@ -567,7 +567,7 @@ def render_case_question(store: CustomerStore, customer_id: str, paths: MacAppPa
         st.error(escape_label(str(exc)))
         return
     st.caption(
-        ("答えるAI: " + escape_label(name) if reader is not None else "答えるAI: この Mac の中のAI（手元AI）")
+        ("答えるAI: " + escape_label(name) if reader is not None else "答えるAI: ローカルLLM")
         + "。このお客様の、確定済みの打ち合わせとメモだけを見て答えます。"
     )
     chats = st.session_state.setdefault("shokoban_chats", {})
@@ -598,7 +598,7 @@ def render_case_question(store: CustomerStore, customer_id: str, paths: MacAppPa
         except (LLMRuntimeError, CaseChatError, CloudMemoError) as exc:
             st.error(escape_label(str(exc)))
         except (LocalLLMError, ReaderStage5Error):
-            st.error("手元AIが応答しませんでした。" if reader is None else "AIが応答しませんでした。")
+            st.error("ローカルLLMが応答しませんでした。" if reader is None else "AIが応答しませんでした。")
         else:
             turns.append({"question": question.strip(), "answer": answer.answer, "used": answer.used})
             st.session_state.case_question_clear = True
@@ -908,7 +908,7 @@ def build_status_with_local_llm(
     records: list[tuple[str, str]],
     meeting_date: date,
 ) -> None:
-    """手元AIで進行の状態を作り、保存して（呼び名があれば）そのまま共有する."""
+    """ローカルLLMで進行の状態を作り、保存して（呼び名があれば）そのまま共有する."""
     try:
         runtime_config = load_runtime_config(paths.runtime_config)
         llm_settings = prepare_local_llm(
@@ -928,7 +928,7 @@ def build_status_with_local_llm(
             records, meeting_date=meeting_date, generate=generate
         )
     except LocalLLMError:
-        st.error("手元AIが応答しませんでした。")
+        st.error("ローカルLLMが応答しませんでした。")
         return
     except (ProgressStatusError, ValueError):
         st.error("進行の状態を作れませんでした。")
@@ -1074,7 +1074,7 @@ def render_progress_status(
 
     for field in FIELDS:
         if evidence.get(field):
-            # 根拠は手元AIの引用。Markdown として解釈させず、そのまま出す。
+            # 根拠はローカルLLMの引用。Markdown として解釈させず、そのまま出す。
             st.text(f"根拠（{field}、手元にだけ）: {evidence[field]}")
 
     if st.button("この内容で共有する", key=f"share_edited_status_{customer_id}"):
@@ -1203,7 +1203,7 @@ def render_names(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
         st.info(str(exc))
         return
     st.info(
-        "人名・社名の候補を、網・手元AI・GiNZA で探します。"
+        "人名・社名の候補を、網・ローカルLLM・GiNZA で探します。"
         "ここで決めていない語（「あとで」のまま・押さなかった語）は、送るときにすべて伏せたままです。"
     )
 
@@ -1227,7 +1227,7 @@ def render_names(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
         st.session_state.name_review = None
         try:
             customer = store.get_customer(draft["customer_id"])
-            with st.spinner("候補を探しています（手元AIと GiNZA を使います）"):
+            with st.spinner("候補を探しています（ローカルLLMと GiNZA を使います）"):
                 result = build_review(
                     paths,
                     mode,
@@ -1262,11 +1262,11 @@ def render_names(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
         )
     if result.llm_error:
         st.warning(
-            "手元AIの候補は出せませんでした（" + escape_label(result.llm_error) + "）。"
+            "ローカルLLMの候補は出せませんでした（" + escape_label(result.llm_error) + "）。"
             "網と GiNZA の候補だけです。"
         )
     if result.llm_failed_chunks:
-        st.warning(f"手元AIが答えられなかった区切りが{result.llm_failed_chunks}個あります。")
+        st.warning(f"ローカルLLMが答えられなかった区切りが{result.llm_failed_chunks}個あります。")
 
     if not result.rows:
         st.info("確認する候補はありません。")
@@ -1330,13 +1330,13 @@ def _region_tagger(paths: MacAppPaths):
         name = tagger_model()
         if name not in (getattr(cfg, "models", {}) or {}):
             raise MaskR3Error(
-                "札付けに使う手元AIが設定にありません。"
+                "札付けに使うローカルLLMが設定にありません。"
                 "SHOKOBAN_TAGGER_MODEL か runtime.json の models に、その名前を入れてください。"
             )
         settings = prepare_local_llm(cfg, name)
         return make_llama_tagger(settings.model), name, None
     except (LLMRuntimeError, MaskR3Error, LocalLLMError) as exc:
-        return dry_tagger, "dry", str(exc) or "手元AIを使えませんでした。"
+        return dry_tagger, "dry", str(exc) or "ローカルLLMを使えませんでした。"
 
 
 def _sentence_html(sent: int, text: str, flagged: bool, reasons: tuple[str, ...]) -> str:
@@ -1395,7 +1395,7 @@ def render_send(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
             name_dict, _ = load_review_dicts(
                 name_dict_path(paths, mode, draft["customer_id"]), common_dict_path(paths, mode)
             )
-            with st.spinner("伏せています（手元AIで区間の札を付けます）"):
+            with st.spinner("伏せています（ローカルLLMで区間の札を付けます）"):
                 tagger, tagger_model, note = _region_tagger(paths)
                 review = prepare_send_review(
                     meeting_sentences(draft),
@@ -1790,9 +1790,9 @@ def render_llm(paths: MacAppPaths) -> None:
     else:
         st.text(f"今の設定: {reader_name}")
         if reader is None:
-            st.caption("決めるまでは、要約は作れません。質問には下の「この Mac の中のAI」が答えます。")
-    st.subheader("この Mac の中のAI（手元AI）")
-    st.caption("「名前の確認」で名前と会社名を探し、「進行の状態」を作ります。中身は外に出ません。")
+            st.caption("決めるまでは、要約は作れません。質問には下の「ローカルLLM」が答えます。")
+    st.subheader("ローカルLLM")
+    st.caption("「名前の確認」で名前と会社名を探し、「進行の状態」を作ります。この Mac の中で動くので、中身は外に出ません。")
     try:
         runtime_config = load_runtime_config(paths.runtime_config)
     except LLMRuntimeError as exc:
@@ -1801,20 +1801,20 @@ def render_llm(paths: MacAppPaths) -> None:
 
     status = runtime_status(runtime_config)
     if status["running"]:
-        st.success("手元AIは動いています。")
+        st.success("ローカルLLMは動いています。")
         st.text(f"動いているモデル: {status['alias'] or '不明'}")
     else:
-        st.info("手元AIは止まっています。")
+        st.info("ローカルLLMは止まっています。")
     if status["idle_seconds"] is not None:
         st.caption(f"最後に使ってから {int(status['idle_seconds'] // 60)} 分")
 
-    if st.button("手元AIを今すぐ止める", key="stop_local_llm"):
+    if st.button("ローカルLLMを今すぐ止める", key="stop_local_llm"):
         try:
             llm_runtime.stop(runtime_config)
         except LLMRuntimeError as exc:
             st.error(str(exc))
         else:
-            st.success("手元AIを止めました。")
+            st.success("ローカルLLMを止めました。")
 
     aliases = list(runtime_config.models)
     current_alias = st.session_state.get("mac_llm_alias")
@@ -1833,7 +1833,7 @@ def render_llm(paths: MacAppPaths) -> None:
         idle_text = f"{idle:g}分"
     else:
         idle_text = "しばらく"
-    st.info(f"手元AIは使う時だけ自動で起動し、{idle_text}使わなければ止まります。")
+    st.info(f"ローカルLLMは使う時だけ自動で起動し、{idle_text}使わなければ止まります。")
 
 
 def main() -> None:

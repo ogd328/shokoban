@@ -1,4 +1,4 @@
-"""実用版の保存先・手元AI・下書き一覧（mac_app）の試験（すべて tmp_path）."""
+"""実用版の保存先・ローカルLLM・下書き一覧（mac_app）の試験（すべて tmp_path）."""
 
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def test_prepare_local_llm_reraises_runtime_error(tmp_path: Path) -> None:
     cfg = make_runtime_config(tmp_path)
 
     def boom(config: RuntimeConfig, alias: str | None) -> str:
-        raise LLMRuntimeError("メモリが足りないので手元AIを起動しません（空き20%）")
+        raise LLMRuntimeError("メモリが足りないのでローカルLLMを起動しません（空き20%）")
 
     with pytest.raises(LLMRuntimeError) as caught:
         prepare_local_llm(cfg, None, ensure=boom)
@@ -473,7 +473,7 @@ def test_save_and_load_status_record(tmp_path: Path) -> None:
     loaded = load_status_record(record_path)
     assert loaded is not None
     assert loaded["status"] == edited
-    assert loaded["inferred"] == STATUS  # 修正前の手元AIの値は手元に残る
+    assert loaded["inferred"] == STATUS  # 修正前のローカルLLMの値は手元に残る
     assert loaded["evidence"]["今どこまで"] == ""
     assert loaded["raw_ok"] is False
     assert loaded["source"] == "人が修正"

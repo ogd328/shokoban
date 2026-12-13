@@ -1,7 +1,7 @@
 """書庫番の実用画面（gui/shokoban_mac.py）の試験.
 
 ``SHOKOBAN_WORK_DIR`` を tmp_path に向け、実プロセス（llama-server・streamlit）と
-ネット接続は一切使わない。手元AIは prepare_local_llm / generate_local_text を
+ネット接続は一切使わない。ローカルLLMは prepare_local_llm / generate_local_text を
 偽物にして確かめる。
 """
 
@@ -484,12 +484,12 @@ def test_llm_errors_are_shown_with_their_messages(
     with mock.patch(
         "shokoban.mac_app.prepare_local_llm",
         side_effect=LLMRuntimeError(
-            "メモリが足りないので手元AIを起動しません（空き20%）"
+            "メモリが足りないのでローカルLLMを起動しません（空き20%）"
         ),
     ):
         app.button(key="ask_case").click().run()
     assert any(
-        message.value == "メモリが足りないので手元AIを起動しません（空き20%）"
+        message.value == "メモリが足りないのでローカルLLMを起動しません（空き20%）"
         for message in app.error
     )
 
@@ -501,7 +501,7 @@ def test_llm_errors_are_shown_with_their_messages(
     ):
         app.button(key="ask_case").click().run()
     assert any(
-        message.value == "手元AIが応答しませんでした。" for message in app.error
+        message.value == "ローカルLLMが応答しませんでした。" for message in app.error
     )
 
 
@@ -921,7 +921,7 @@ def test_edited_status_is_shared_with_the_manual_source(
     )
     assert saved["status"]["stage"] == "納品済み"
     assert saved["source"] == "人が修正"
-    assert saved["inferred"]["stage"] == "見積"  # 修正前の手元AIの値
+    assert saved["inferred"]["stage"] == "見積"  # 修正前のローカルLLMの値
 
 
 def test_share_folder_is_split_by_mode(
@@ -971,7 +971,7 @@ def test_progress_status_local_llm_error_is_shown(
         build_status(app, customer_id)
 
     assert any(
-        message.value == "手元AIが応答しませんでした。" for message in app.error
+        message.value == "ローカルLLMが応答しませんでした。" for message in app.error
     )
     assert not (work / "share").exists()
     assert not (work / "status-local" / f"{customer_id}.json").exists()
@@ -994,7 +994,7 @@ def test_screens_never_show_ollama_or_lm_studio(
         assert "LM Studio" not in text
 
 
-# --- 手元AI ---------------------------------------------------------------
+# --- ローカルLLM ---------------------------------------------------------------
 
 
 def test_llm_screen_shows_status_alias_and_stop_button(
@@ -1007,14 +1007,14 @@ def test_llm_screen_shows_status_alias_and_stop_button(
     click(app, "nav_llm")
 
     assert any(
-        message.value == "手元AIは止まっています。" for message in app.info
+        message.value == "ローカルLLMは止まっています。" for message in app.info
     )
     assert any(
-        message.value == "手元AIは使う時だけ自動で起動し、10分使わなければ止まります。"
+        message.value == "ローカルLLMは使う時だけ自動で起動し、10分使わなければ止まります。"
         for message in app.info
     )
     stop_button = app.button(key="stop_local_llm")
-    assert stop_button.label == "手元AIを今すぐ止める"
+    assert stop_button.label == "ローカルLLMを今すぐ止める"
     alias_select = app.selectbox(key="mac_llm_alias_select")
     assert alias_select.value == "fake-model"
     assert set(alias_select.options) == {"fake-small", "fake-model"}

@@ -1,6 +1,6 @@
 """進行の状態（決まった選択肢と日付だけ）の作成・解析・共有.
 
-自由な文章は共有しない。手元AIには選択肢のどれかと日付だけを出させ、
+自由な文章は共有しない。ローカルLLMには選択肢のどれかと日付だけを出させ、
 ``parse_status`` が選択肢と完全一致しない欄を「不明」に落とす。共有ファイルは
 ``render_share_file`` の固定の書式だけを書き、根拠は手元（status-local）に残す。
 
@@ -142,7 +142,7 @@ class ProgressStatus:
 
 @dataclass(frozen=True)
 class StatusResult:
-    """手元AIの結果と、手元にだけ残す根拠."""
+    """ローカルLLMの結果と、手元にだけ残す根拠."""
 
     status: ProgressStatus
     evidence: dict[str, str]
@@ -251,7 +251,7 @@ def _parse_choice(value: Any, choices: tuple[str, ...]) -> tuple[str, bool]:
 
 
 def parse_status(text: str, *, meeting_date: date) -> StatusResult:
-    """手元AIの出力から4つの欄だけを取り出す.
+    """ローカルLLMの出力から4つの欄だけを取り出す.
 
     選択肢と完全一致した欄だけを採用し、違えばその欄だけ「不明」にする。
     期限は打ち合わせの日の7日前〜365日後だけを採用する。JSON が読めなければ
@@ -296,7 +296,7 @@ def infer_progress_status(
     meeting_date: date,
     generate: Callable[[str], str],
 ) -> StatusResult:
-    """記録を縮めてから手元AIに渡し、選択肢と日付だけの状態を得る."""
+    """記録を縮めてからローカルLLMに渡し、選択肢と日付だけの状態を得る."""
     checked_records = _check_records(records)
     checked_date = _check_meeting_date(meeting_date)
     if not callable(generate):

@@ -2631,7 +2631,7 @@ def _identity_kinds(
 # ---------------------------------------------------------------- 12B の札付け役
 
 class LlamaTagger:
-    """本物の手元AI（llama-server）で札を付ける関数。``model`` に別名を持つ."""
+    """本物のローカルLLM（llama-server）で札を付ける関数。``model`` に別名を持つ."""
 
     def __init__(self, alias: str, generate: Callable[[str], str]) -> None:
         self.model = alias
@@ -2654,7 +2654,7 @@ def tagger_schema_http_caller(method, url, payload, timeout, *, http_caller=None
 
 
 def make_llama_tagger(alias: str, *, http_caller=None) -> LlamaTagger:
-    """手元AI（llama-server）に品書きを選ばせる、札付け役の関数を作る."""
+    """ローカルLLM（llama-server）に品書きを選ばせる、札付け役の関数を作る."""
     from .local_llm import LocalLLMSettings, generate_local_text
 
     settings = LocalLLMSettings(provider="lmstudio", model=alias)

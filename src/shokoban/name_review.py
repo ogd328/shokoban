@@ -272,10 +272,10 @@ def run_ginza(
     return list(data["items"])
 
 
-# ---------------------------------------------------------------- 12B（手元AI）
+# ---------------------------------------------------------------- 12B（ローカルLLM）
 
 def pick_name_model(cfg: RuntimeConfig, chosen_alias: str | None = None) -> str:
-    """候補出しに使う手元AIの別名. 札付けと同じ ``tagger_model()`` だけを使う.
+    """候補出しに使うローカルLLMの別名. 札付けと同じ ``tagger_model()`` だけを使う.
 
     名前は環境変数 ``SHOKOBAN_TAGGER_MODEL``（既定 ``gemma-4-12b-ja``）。設定に無ければ
     止める（画面で選んだ別のモデルへは切り替えない。精度を確かめていないモデルで名前を拾うと、
@@ -286,7 +286,7 @@ def pick_name_model(cfg: RuntimeConfig, chosen_alias: str | None = None) -> str:
     if name in models:
         return name
     raise NameReviewError(
-        f"候補出しに使う手元AI（{name}）が設定にありません。"
+        f"候補出しに使うローカルLLM（{name}）が設定にありません。"
         "SHOKOBAN_TAGGER_MODEL か runtime.json の models に、その名前を入れてください。"
     )
 
@@ -297,10 +297,10 @@ def local_name_extractor(
     *,
     ensure: Callable[[RuntimeConfig, str | None], str] = llm_runtime.ensure_running,
 ) -> Any:
-    """手元AIを（必要なら起こして）使い、固有名詞を拾う関数を返す（画面のほかの手元AI利用と同じ起動・停止のしかた）.
+    """ローカルLLMを（必要なら起こして）使い、固有名詞を拾う関数を返す（画面のほかのローカルLLM利用と同じ起動・停止のしかた）.
 
     起動に失敗したら ``LLMRuntimeError`` をそのまま上げる（別のモデル・クラウドには切り替えない）。
-    使い終わった後は、手元AIの「設定の時間使わなければ止まる」に任せる。
+    使い終わった後は、ローカルLLMの「設定の時間使わなければ止まる」に任せる。
     """
     settings = prepare_local_llm(cfg, pick_name_model(cfg, alias), ensure=ensure)
     return make_llama_name_extractor(settings.model)
@@ -486,7 +486,7 @@ def build_review(
 ) -> ReviewResult:
     """画面の「候補を出す」: 網＋手元の12B＋GiNZA で候補を出す.
 
-    12B（手元AI）が起動しない・設定が読めないときは ``llm_error`` に文言を入れ、網と GiNZA で続ける。
+    12B（ローカルLLM）が起動しない・設定が読めないときは ``llm_error`` に文言を入れ、網と GiNZA で続ける。
     本番データでは何も読まずに ``NameReviewError``。
     """
     require_review_mode(mode)
@@ -498,7 +498,7 @@ def build_review(
         cfg = load_runtime_config(paths.runtime_config)
         extractor = local_name_extractor(cfg, alias)
     except (LLMRuntimeError, MaskR3Error, NameReviewError) as exc:
-        llm_error = str(exc) or "手元AIを使えませんでした。"
+        llm_error = str(exc) or "ローカルLLMを使えませんでした。"
     python_path, script_path = ginza_paths(paths)
 
     def ginza(texts: Sequence[str]) -> list[dict[str, Any]]:

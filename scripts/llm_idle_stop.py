@@ -1,4 +1,4 @@
-"""使っていない手元AI（llama-server）を止める。
+"""使っていないローカルLLM（llama-server）を止める。
 
 1分おきなどに定期的に呼ぶ想定（macOS なら LaunchAgent、ほかは cron など。見本は
 ``deploy/macos-launchd/shokoban-llm-idle-stop.example.plist``）。出力は1行だけ。
@@ -32,7 +32,7 @@ def _minutes(seconds: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="使っていない手元AIを止めます（書庫番が起こしたものだけ）。"
+        description="使っていないローカルLLMを止めます（書庫番が起こしたものだけ）。"
     )
     parser.add_argument(
         "--config",
@@ -51,30 +51,30 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if not is_running(cfg):
-            print("手元AIは動いていません")
+            print("ローカルLLMは動いていません")
             return 0
         idle = idle_seconds(cfg)
     except LLMRuntimeError as exc:
-        print(f"手元AIの状態を確認できないので何もしません: {exc}")
+        print(f"ローカルLLMの状態を確認できないので何もしません: {exc}")
         return 2
 
     if idle is None:
-        print("手元AIは動いています（最終使用の記録がないので止めません）")
+        print("ローカルLLMは動いています（最終使用の記録がないので止めません）")
         return 0
     if idle <= cfg.idle_minutes * 60:
-        print(f"手元AIは動いています（アイドル{_minutes(idle)}分）")
+        print(f"ローカルLLMは動いています（アイドル{_minutes(idle)}分）")
         return 0
 
     try:
         stopped = stop(cfg)
     except LLMRuntimeError as exc:
-        print(f"手元AIを止められませんでした: {exc}")
+        print(f"ローカルLLMを止められませんでした: {exc}")
         return 1
 
     if stopped:
-        print(f"手元AIを止めました（アイドル{_minutes(idle)}分）")
+        print(f"ローカルLLMを止めました（アイドル{_minutes(idle)}分）")
     else:
-        print("手元AIはもう動いていません（記録を消しました）")
+        print("ローカルLLMはもう動いていません（記録を消しました）")
     return 0
 
 

@@ -1,4 +1,4 @@
-"""手元AI（llama-server）を必要な時だけ起こし、使わなければ止める.
+"""ローカルLLM（llama-server）を必要な時だけ起こし、使わなければ止める.
 
 設定は ``runtime.json`` から読むだけ。待ち受けは 127.0.0.1 に固定する。
 
@@ -145,7 +145,7 @@ def default_config_path() -> Path:
 
 
 class LLMRuntimeError(RuntimeError):
-    """手元AIを安全に扱えないときに投げる."""
+    """ローカルLLMを安全に扱えないときに投げる."""
 
 
 class LLMRuntimeConfigError(LLMRuntimeError):
@@ -168,7 +168,7 @@ class RuntimeConfig:
     def __post_init__(self) -> None:
         if self.host != LOOPBACK_HOST:
             raise LLMRuntimeConfigError(
-                "手元AIの待ち受けは 127.0.0.1 以外にできません"
+                "ローカルLLMの待ち受けは 127.0.0.1 以外にできません"
             )
         if type(self.port) is not int or not (_MIN_PORT <= self.port <= _MAX_PORT):
             raise LLMRuntimeConfigError(
@@ -219,7 +219,7 @@ class RuntimeConfig:
                 raise LLMRuntimeConfigError(
                     f"models[{alias}] のパスに空白や日本語などが含まれています。"
                     "半角の英数字と記号だけの場所に置いてください"
-                    "（起動した手元AIを見分けるために必要です）"
+                    "（起動したローカルLLMを見分けるために必要です）"
                 )
             if not path.is_file():
                 raise LLMRuntimeConfigError(
@@ -402,7 +402,7 @@ def _write_state_text(path: Path, text: str) -> None:
     except OSError as exc:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
-        raise LLMRuntimeError("手元AIの状態を保存できませんでした") from exc
+        raise LLMRuntimeError("ローカルLLMの状態を保存できませんでした") from exc
 
 
 @contextlib.contextmanager
@@ -423,7 +423,7 @@ def _state_lock(
     try:
         descriptor = os.open(path, flags, 0o600)
     except OSError as exc:
-        raise LLMRuntimeError("手元AIの操作の準備ができませんでした") from exc
+        raise LLMRuntimeError("ローカルLLMの操作の準備ができませんでした") from exc
     try:
         try:
             os.fchmod(descriptor, 0o600)
@@ -437,12 +437,12 @@ def _state_lock(
             except BlockingIOError:
                 if monotonic() >= deadline:
                     raise LLMRuntimeError(
-                        "手元AIの操作が混み合っています。少し待ってからもう一度。"
+                        "ローカルLLMの操作が混み合っています。少し待ってからもう一度。"
                     ) from None
                 sleep(_LOCK_POLL_SECONDS)
             except OSError as exc:
                 raise LLMRuntimeError(
-                    "手元AIの操作の準備ができませんでした"
+                    "ローカルLLMの操作の準備ができませんでした"
                 ) from exc
         try:
             yield
@@ -495,7 +495,7 @@ def _discard_legacy_state(cfg: RuntimeConfig) -> None:
 
 def _ledger_from_payload(payload: Any) -> Ledger:
     if type(payload) is not dict or set(payload) != _LEDGER_KEYS:
-        raise LLMRuntimeError("手元AIの起動台帳の形が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の形が不正なので中止します")
     pid = payload["pid"]
     pgid = payload["pgid"]
     start_time = payload["start_time"]
@@ -505,25 +505,25 @@ def _ledger_from_payload(payload: Any) -> Ledger:
     alias = payload["alias"]
     token = payload["token"]
     if type(pid) is not int or not (0 < pid <= 2**31 - 1):
-        raise LLMRuntimeError("手元AIの起動台帳の pid が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の pid が不正なので中止します")
     if type(pgid) is not int or not (0 < pgid <= 2**31 - 1):
-        raise LLMRuntimeError("手元AIの起動台帳の pgid が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の pgid が不正なので中止します")
     if type(start_time) is not str or not start_time:
-        raise LLMRuntimeError("手元AIの起動台帳の起動時刻が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の起動時刻が不正なので中止します")
     if (
         type(argv) is not list
         or not argv
         or any(type(value) is not str or not value for value in argv)
     ):
-        raise LLMRuntimeError("手元AIの起動台帳の引数が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の引数が不正なので中止します")
     if type(port) is not int or not (_MIN_PORT <= port <= _MAX_PORT):
-        raise LLMRuntimeError("手元AIの起動台帳の port が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の port が不正なので中止します")
     if type(model_path) is not str or not model_path:
-        raise LLMRuntimeError("手元AIの起動台帳の model が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の model が不正なので中止します")
     if type(alias) is not str or not _ALIAS_PATTERN.fullmatch(alias):
-        raise LLMRuntimeError("手元AIの起動台帳の alias が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の alias が不正なので中止します")
     if type(token) is not str or not _TOKEN_PATTERN.fullmatch(token):
-        raise LLMRuntimeError("手元AIの起動台帳の token が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳の token が不正なので中止します")
     return Ledger(
         pid=pid,
         pgid=pgid,
@@ -544,17 +544,17 @@ def _read_ledger(cfg: RuntimeConfig) -> Ledger | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise LLMRuntimeError("手元AIの起動台帳を確認できないので中止します") from exc
+        raise LLMRuntimeError("ローカルLLMの起動台帳を確認できないので中止します") from exc
     if not stat.S_ISREG(info.st_mode):
-        raise LLMRuntimeError("手元AIの起動台帳が通常ファイルではないので中止します")
+        raise LLMRuntimeError("ローカルLLMの起動台帳が通常ファイルではないので中止します")
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise LLMRuntimeError("手元AIの起動台帳を読めないので中止します") from exc
+        raise LLMRuntimeError("ローカルLLMの起動台帳を読めないので中止します") from exc
     try:
         payload = json.loads(text)
     except ValueError as exc:
-        raise LLMRuntimeError("手元AIの起動台帳が壊れているので中止します") from exc
+        raise LLMRuntimeError("ローカルLLMの起動台帳が壊れているので中止します") from exc
     return _ledger_from_payload(payload)
 
 
@@ -642,13 +642,13 @@ def _default_free_percent() -> float:
         )
     except Exception as exc:
         raise LLMRuntimeError(
-            "空きメモリを確認できないので手元AIを起動しません"
+            "空きメモリを確認できないのでローカルLLMを起動しません"
         ) from exc
     haystack = (completed.stdout or "") + "\n" + (completed.stderr or "")
     match = _MEMORY_PATTERN.search(haystack)
     if match is None:
         raise LLMRuntimeError(
-            "空きメモリを確認できないので手元AIを起動しません"
+            "空きメモリを確認できないのでローカルLLMを起動しません"
         )
     return float(match.group(1))
 
@@ -669,7 +669,7 @@ def _default_process_field(pid: int, field: str) -> str | None:
     ``LLMRuntimeError``（判別できないまま kill しないため）。
     """
     if field not in ("lstart", "command"):
-        raise LLMRuntimeError("手元AIのプロセス確認の種類が不正です")
+        raise LLMRuntimeError("ローカルLLMのプロセス確認の種類が不正です")
     environment = dict(os.environ)
     environment["LC_ALL"] = "C"
     try:
@@ -682,7 +682,7 @@ def _default_process_field(pid: int, field: str) -> str | None:
             env=environment,
         )
     except Exception as exc:
-        raise LLMRuntimeError("手元AIのプロセスを確認できないので中止します") from exc
+        raise LLMRuntimeError("ローカルLLMのプロセスを確認できないので中止します") from exc
     if completed.returncode != 0:
         return None
     text = (completed.stdout or "").strip()
@@ -697,11 +697,11 @@ def _process_field(
     except LLMRuntimeError:
         raise
     except Exception as exc:
-        raise LLMRuntimeError("手元AIのプロセスを確認できないので中止します") from exc
+        raise LLMRuntimeError("ローカルLLMのプロセスを確認できないので中止します") from exc
     if value is None:
         return None
     if type(value) is not str:
-        raise LLMRuntimeError("手元AIのプロセス確認の応答が不正なので中止します")
+        raise LLMRuntimeError("ローカルLLMのプロセス確認の応答が不正なので中止します")
     return value
 
 
@@ -824,7 +824,7 @@ def current_ledger(
 ) -> Ledger | None:
     """表示用: 自分の llama-server の台帳（合わなければ None）."""
     if not isinstance(cfg, RuntimeConfig):
-        raise LLMRuntimeError("手元AIの設定が不正です")
+        raise LLMRuntimeError("ローカルLLMの設定が不正です")
     _discard_legacy_state(cfg)
     return _owned_process(cfg, process_info=process_info)
 
@@ -850,7 +850,7 @@ def stop(
     シグナルを送らず ``LLMRuntimeError``。
     """
     if not isinstance(cfg, RuntimeConfig):
-        raise LLMRuntimeError("手元AIの設定が不正です")
+        raise LLMRuntimeError("ローカルLLMの設定が不正です")
     with _state_lock(cfg, sleep=sleep):
         return _stop_locked(
             cfg, kill=kill, process_info=process_info, sleep=sleep
@@ -876,7 +876,7 @@ def _stop_locked(
             _clear_ledger_if_generation(cfg, _generation(ledger))
         return False
     if state != "owned" or ledger is None:
-        raise LLMRuntimeError("手元AIの停止対象を確認できないので止めません")
+        raise LLMRuntimeError("ローカルLLMの停止対象を確認できないので止めません")
 
     generation = _generation(ledger)
     try:
@@ -885,7 +885,7 @@ def _stop_locked(
         _clear_ledger_if_generation(cfg, generation)
         return False
     except OSError as exc:
-        raise LLMRuntimeError("手元AIを止められませんでした") from exc
+        raise LLMRuntimeError("ローカルLLMを止められませんでした") from exc
 
     polls = max(1, int(_STOP_GRACE_SECONDS / _STOP_POLL_SECONDS))
     for _ in range(polls):
@@ -902,7 +902,7 @@ def _stop_locked(
             return True
         if state == "unverifiable":
             raise LLMRuntimeError(
-                "手元AIの停止を確認できないので、それ以上は止めません"
+                "ローカルLLMの停止を確認できないので、それ以上は止めません"
             )
         sleep(_STOP_POLL_SECONDS)
 
@@ -917,13 +917,13 @@ def _stop_locked(
         except ProcessLookupError:
             pass
         except OSError as exc:
-            raise LLMRuntimeError("手元AIを止められませんでした") from exc
+            raise LLMRuntimeError("ローカルLLMを止められませんでした") from exc
         _clear_ledger_if_generation(cfg, generation)
         return True
     if state in ("gone", "foreign"):
         _clear_ledger_if_generation(cfg, generation)
         return True
-    raise LLMRuntimeError("手元AIの停止対象を確認できないので止めません")
+    raise LLMRuntimeError("ローカルLLMの停止対象を確認できないので止めません")
 
 
 def is_running(
@@ -936,7 +936,7 @@ def is_running(
     台帳が壊れている・確認できないときは False（止めない側に倒す）。
     """
     if not isinstance(cfg, RuntimeConfig):
-        raise LLMRuntimeError("手元AIの設定が不正です")
+        raise LLMRuntimeError("ローカルLLMの設定が不正です")
     _discard_legacy_state(cfg)
     try:
         return _owned_process(cfg, process_info=process_info) is not None
@@ -993,18 +993,18 @@ def ensure_running(
     sleep: Callable[[float], Any] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> str:
-    """手元AIを使える状態にして別名を返す（必要なら起こす）.
+    """ローカルLLMを使える状態にして別名を返す（必要なら起こす）.
 
     起動・切替・停止は排他ロックの中で行う。health が ok でも、子が生きて
     いて起動台帳がちょうど今書いた世代を指していなければ成功にしない。
     """
     if not isinstance(cfg, RuntimeConfig):
-        raise LLMRuntimeError("手元AIの設定が不正です")
+        raise LLMRuntimeError("ローカルLLMの設定が不正です")
     wanted = cfg.default_model if model_alias is None else model_alias
     if type(wanted) is not str or not wanted:
-        raise LLMRuntimeError("手元AIのモデル名が不正です")
+        raise LLMRuntimeError("ローカルLLMのモデル名が不正です")
     if wanted not in cfg.models:
-        raise LLMRuntimeError(f"手元AIのモデル「{wanted}」は設定にありません")
+        raise LLMRuntimeError(f"ローカルLLMのモデル「{wanted}」は設定にありません")
 
     with _state_lock(cfg, sleep=sleep, monotonic=monotonic):
         return _ensure_running_locked(
@@ -1051,10 +1051,10 @@ def _ensure_running_locked(
         )
     else:
         if state == "unverifiable":
-            raise LLMRuntimeError("手元AIの状態を確認できないので中止します")
+            raise LLMRuntimeError("ローカルLLMの状態を確認できないので中止します")
         if healthy or port_in_use(cfg.port):
             raise LLMRuntimeError(
-                "ほかのプログラムが手元AIの番号を使っています。止めずに中止します。"
+                "ほかのプログラムがローカルLLMの番号を使っています。止めずに中止します。"
             )
         # 台帳が無い・プロセスが消えた・別人に替わった。どれも kill しない。
         if owned is not None:
@@ -1064,13 +1064,13 @@ def _ensure_running_locked(
 
     if not _wait_port_free(cfg.port, port_in_use, sleep, monotonic):
         raise LLMRuntimeError(
-            f"ポート{cfg.port}は別のプロセスが使っているので手元AIを起動しません"
+            f"ポート{cfg.port}は別のプロセスが使っているのでローカルLLMを起動しません"
         )
 
     free = float(free_percent())
     if free < cfg.min_free_percent:
         raise LLMRuntimeError(
-            "メモリが足りないので手元AIを起動しません"
+            "メモリが足りないのでローカルLLMを起動しません"
             f"（空き{_format_percent(free)}%）"
         )
 
@@ -1089,13 +1089,13 @@ def _ensure_running_locked(
             f"llama-server を入れて PATH に通すか、環境変数 {LLAMA_SERVER_ENV} に場所を指定してください"
         ) from exc
     except Exception as exc:
-        raise LLMRuntimeError("手元AIを起動できませんでした") from exc
+        raise LLMRuntimeError("ローカルLLMを起動できませんでした") from exc
 
     new_pid = getattr(process, "pid", None)
     if type(new_pid) is not int or new_pid <= 0:
         confirmed = _abort_started_process(cfg, process, command, now=now)
         raise LLMRuntimeError(
-            _startup_failure("手元AIのプロセスIDを取得できませんでした", confirmed)
+            _startup_failure("ローカルLLMのプロセスIDを取得できませんでした", confirmed)
         )
 
     lookup = _default_process_field if process_info is None else process_info
@@ -1105,14 +1105,14 @@ def _ensure_running_locked(
         confirmed = _abort_started_process(cfg, process, command, now=now)
         raise LLMRuntimeError(
             _startup_failure(
-                "起動した手元AIの起動時刻を確認できないので中止します", confirmed
+                "起動したローカルLLMの起動時刻を確認できないので中止します", confirmed
             )
         ) from exc
     if start_time is None:
         confirmed = _abort_started_process(cfg, process, command, now=now)
         raise LLMRuntimeError(
             _startup_failure(
-                "起動した手元AIの起動時刻を確認できないので中止します", confirmed
+                "起動したローカルLLMの起動時刻を確認できないので中止します", confirmed
             )
         )
 
@@ -1147,7 +1147,7 @@ def _ensure_running_locked(
         if confirmed:
             _clear_ledger_if_generation(cfg, _generation(ledger))
         raise LLMRuntimeError(
-            _startup_failure("手元AIが120秒以内に応答しませんでした", confirmed)
+            _startup_failure("ローカルLLMが120秒以内に応答しませんでした", confirmed)
         )
 
     # health が ok でも、子が生きていて、台帳がちょうど今書いた世代を
@@ -1172,7 +1172,7 @@ def _ensure_running_locked(
     if confirmed:
         _clear_ledger_if_generation(cfg, _generation(ledger))
     raise LLMRuntimeError(
-        _startup_failure("起動した手元AIを確認できないので中止します", confirmed)
+        _startup_failure("起動したローカルLLMを確認できないので中止します", confirmed)
     )
 
 
@@ -1266,6 +1266,6 @@ def _startup_failure(message: str, confirmed: bool) -> str:
         return message
     return (
         message
-        + "（起動した手元AIを止めきれなかった可能性があります。"
+        + "（起動したローカルLLMを止めきれなかった可能性があります。"
         "状態フォルダの llama-server.orphan.json を確認してください）"
     )

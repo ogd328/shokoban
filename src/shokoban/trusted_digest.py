@@ -90,7 +90,7 @@ def trusted_reader_from_env() -> tuple[Reader | None, str]:
     except ReaderStage5Error as exc:
         raise CloudMemoError(f"全文を渡すAIの設定が使えません: {exc}") from exc
     inside = loopback and not looks_like_cloud_model(model)
-    return reader, f"{'手元' if inside else 'Ollama Cloud'}（{model}）"
+    return reader, f"{'ローカルLLM' if inside else 'Ollama Cloud'}（{model}）"
 
 
 def build_digest_prompt(sentences: Sequence[str]) -> str:
