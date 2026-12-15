@@ -5,7 +5,7 @@
   not used it for "idle_minutes" (see runtime.json). It runs once a minute and
   only stops a llama-server that Shokoban itself started.
   Without this (or an equivalent cron job), llama-server keeps running until you
-  press the stop button on the "手元AI" screen.
+  press the stop button on the "AIの設定" screen.
   Replace every /ABSOLUTE/PATH/... below, then:
     cp shokoban-llm-idle-stop.example.plist ~/Library/LaunchAgents/local.shokoban.llm-idle-stop.plist
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.shokoban.llm-idle-stop.plist
