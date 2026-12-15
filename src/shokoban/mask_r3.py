@@ -27,7 +27,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Collection, Iterator, Sequence
 
 from .mask_stage5 import (
@@ -1955,15 +1955,66 @@ def _apply_spans(text: str, base: int, spans: Sequence[_Span]) -> str:
     return "".join(out)
 
 
+_HONORIFIC_TAIL_RE = re.compile(r"(?:さん|様|殿|くん|君|ちゃん)$")
+NUMBERED_LABEL_RE = re.compile(r"〈(名前|社名)[0-9]+〉")
+
+
+class NameNumbers:
+    """同じ名前・社名に同じ番号の札（〈名前1〉）を付ける。番号は出てきた順で、敬称の有無は同じ人とみなす.
+
+    伏せる範囲は変えない（札の文字だけを変える）。元の語との対応は手元だけで使う。
+    """
+
+    def __init__(self) -> None:
+        self._labels: dict[tuple[str, str], str] = {}
+        self._counts: dict[str, int] = {}
+
+    def relabel(self, sentence: str, spans: Sequence[_Span]) -> list[_Span]:
+        numbered = {
+            id(span): self._label(span.label, sentence[span.start : span.end])
+            for span in sorted(spans, key=lambda s: s.start)
+            if span.label in (MASK_NAME, MASK_COMPANY)
+        }
+        return [
+            _Span(span.start, span.end, numbered[id(span)], span.kind) if id(span) in numbered else span
+            for span in spans
+        ]
+
+    def _label(self, label: str, word: str) -> str:
+        base = _HONORIFIC_TAIL_RE.sub("", word.strip()) or word
+        key = (label, base)
+        if key not in self._labels:
+            self._counts[label] = self._counts.get(label, 0) + 1
+            self._labels[key] = f"{label[:-1]}{self._counts[label]}〉"
+        return self._labels[key]
+
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        return tuple((numbered, word) for (_, word), numbered in self._labels.items())
+
+
+def without_numbers(masked: MaskedR3) -> MaskedR3:
+    """番号つきの札を番号なし（〈名前〉）に戻した、同じ中身（番号を付ける前の確認済みと照らすため）."""
+    return replace(
+        masked,
+        records=tuple(
+            replace(record, text=NUMBERED_LABEL_RE.sub(r"〈\1〉", record.text)) for record in masked.records
+        ),
+        name_labels=(),
+    )
+
+
 def _analyze(
     sentence: str,
     terms: Sequence[str],
     names: Sequence[NameEntry] = (),
     extras: Sequence[ExtraTerm] = (),
     stock_echo: frozenset[int] = frozenset(),
+    numbers: NameNumbers | None = None,
 ) -> _Sentence:
     cues = find_cues(sentence)
     identity = _identity_spans(sentence, terms, names, extras, stock_echo)
+    if numbers is not None:
+        identity = numbers.relabel(sentence, identity)
     health = _health_spans(cues, identity)
     spans = sorted([*identity, *health], key=lambda s: s.start)
 
@@ -2378,6 +2429,7 @@ def mask_r3(
     risk_threshold: float | None = None,
     extra_terms: Sequence[tuple[str, str]] = (),
     dict_terms: Collection[str] = (),
+    number_names: bool = False,
 ) -> MaskedR3:
     """文の並び（文番号を保つ）を、手がかりの検出・区間・出し方・札付けの順にかけ、``MaskedR3`` を返す.
 
@@ -2385,6 +2437,9 @@ def mask_r3(
     kind が ``人名`` の語は〈名前〉、``社名・店名・団体`` の語は〈社名〉に伏せる。省略（空）は
     今までと同じ結果。``dict_terms`` は、そのうち人が辞書に入れた伏せる語（``dict_terms_to_mask``）。
     辞書の語は、長いカタカナ語の途中にあっても伏せる（自動の候補は伏せない）。
+
+    ``number_names`` が真なら、名前・社名の札に番号を付ける（同じ人は同じ番号。``NameNumbers``）。
+    伏せる範囲は同じで、元の語との対応は ``MaskedR3.name_labels``（手元だけ。送らない）に入る。
 
     ``tagger`` は区間の元の文（改行でつないだ文字列）を受けて品書きの語の並びを返す関数
     （偽物でも本物でもよい。省略は ``dry_tagger``）。
@@ -2400,7 +2455,8 @@ def mask_r3(
     names = collect_names(texts, terms)
     extras = normalize_extra_terms(extra_terms, dict_terms)
     stock_echo = stock_echo_values(texts)
-    analyzed = [_analyze(text, terms, names, extras, stock_echo) for text in texts]
+    numbers = NameNumbers() if number_names else None
+    analyzed = [_analyze(text, terms, names, extras, stock_echo, numbers) for text in texts]
     scores, clf_threshold = _risk_scores(texts, risk_clf, risk_threshold)
     clf_flag = [
         scores is not None and clf_threshold is not None and scores[i] >= clf_threshold
@@ -2473,7 +2529,53 @@ def mask_r3(
         regions=regions,
         mask_log=tuple(log),
         tagger=tagger_info,
+        name_labels=numbers.pairs() if numbers is not None else (),
     )
+
+
+def mask_lines(
+    lines: Sequence[str],
+    *,
+    company_name: str = "",
+    aliases: Sequence[str] = (),
+    extra_terms: Sequence[tuple[str, str]] = (),
+    dict_terms: Collection[str] = (),
+    show_circumstances: Collection[int] = (),
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """要約・5欄のような **短くまとめた行** を伏せる。``(伏せた行, 番号つきの札と元の語)``.
+
+    文字起こし向けの ``mask_r3`` は、手がかりのある文の前後を区間ごと伏せる。まとめた行は1行ずつ
+    独立しているので、区間は作らず、名前・社名・連絡先・金額・数字は語だけ、体調は手がかりの所だけ、
+    家族の事情は節だけを伏せる。``show_circumstances``（1始まりの行番号）は、人が見て、体調・家族の
+    札が要らない（事業の話）と決めた行。名前・社名・金額などはその行でも伏せる。
+    """
+    if type(lines) is str:
+        raise ValueError("lines は行の並びで指定してください")
+    texts = [str(item) for item in lines]
+    terms = _company_terms(company_name, aliases)
+    names = collect_names(texts, terms)
+    extras = normalize_extra_terms(extra_terms, dict_terms)
+    numbers = NameNumbers()
+    out: list[str] = []
+    for index, text in enumerate(texts, start=1):
+        spans = numbers.relabel(text, _identity_spans(text, terms, names, extras))
+        if index not in show_circumstances:
+            cues = find_cues(text)
+            family = [c for c in cues if c.kind == KIND_FAMILY]
+            for begin, end, _ in split_clauses(text):
+                if not any(c.start < end and begin < c.end for c in family):
+                    continue
+                for other in [s for s in spans if s.start < end and begin < s.end]:
+                    begin, end = min(begin, other.start), max(end, other.end)
+                    spans.remove(other)
+                spans.append(_Span(begin, end, MASK_FAMILY, KIND_FAMILY))
+            spans.extend(_health_spans(cues, spans))
+        masked = _apply_spans(text, 0, spans)
+        left = _net_kinds(
+            _Rendered(text=masked, state="公開", kinds=[], route="", hint=()), company_name, aliases
+        )
+        out.append(MASKED_SENTENCE if left else masked)
+    return tuple(out), numbers.pairs()
 
 
 def _previous_is_public(
@@ -2529,7 +2631,7 @@ def _identity_kinds(
 # ---------------------------------------------------------------- 12B の札付け役
 
 class LlamaTagger:
-    """本物の手元AI（llama-server）で札を付ける関数。``model`` に別名を持つ."""
+    """本物のローカルLLM（llama-server）で札を付ける関数。``model`` に別名を持つ."""
 
     def __init__(self, alias: str, generate: Callable[[str], str]) -> None:
         self.model = alias
@@ -2552,7 +2654,7 @@ def tagger_schema_http_caller(method, url, payload, timeout, *, http_caller=None
 
 
 def make_llama_tagger(alias: str, *, http_caller=None) -> LlamaTagger:
-    """手元AI（llama-server）に品書きを選ばせる、札付け役の関数を作る."""
+    """ローカルLLM（llama-server）に品書きを選ばせる、札付け役の関数を作る."""
     from .local_llm import LocalLLMSettings, generate_local_text
 
     settings = LocalLLMSettings(provider="lmstudio", model=alias)

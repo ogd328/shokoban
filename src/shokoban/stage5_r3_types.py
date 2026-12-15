@@ -69,6 +69,9 @@ class MaskedR3:
     regions: tuple[Region, ...] = ()
     mask_log: tuple[MaskLogEntry, ...] = ()
     tagger: TaggerInfo = field(default_factory=lambda: TaggerInfo(model="dry"))
+    # 番号つきの札と元の語（``("〈名前1〉", 元の語)``）。手元で名前に戻すためだけに持つ。
+    # ``reader_payload()``・``to_json()``・``repr`` には出さない（クラウドにも記録にも渡さない）。
+    name_labels: tuple[tuple[str, str], ...] = field(default=(), repr=False, compare=False)
 
     def reader_payload(self) -> dict[str, Any]:
         """読む役（クラウド）に渡す全部。これ以外は渡さない."""

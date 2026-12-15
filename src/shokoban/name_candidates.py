@@ -22,8 +22,8 @@
 （伏せない語に入った語は伏せない。「それ以外」は伏せない）。この並びを
 ``mask_r3(..., extra_terms=...)`` に渡す。
 
-本物の手元AI（12B）への問い合わせは ``make_llama_name_extractor`` が作る関数の中だけ
-（``mask_r3.make_llama_tagger`` と同じ作法）。手元AIの起動・停止は呼ぶ側（``name_review``）が
+本物のローカルLLM（12B）への問い合わせは ``make_llama_name_extractor`` が作る関数の中だけ
+（``mask_r3.make_llama_tagger`` と同じ作法）。ローカルLLMの起動・停止は呼ぶ側（``name_review``）が
 行い、別のモデル／クラウドには切り替えない。import 時に socket / http / subprocess を
 引き込まない（``local_llm`` は使う関数の中で読み込む）。
 """
@@ -208,7 +208,7 @@ def parse_name_reply(raw: Any) -> list[Any]:
 
 
 class LlamaNameExtractor:
-    """本物の手元AI（llama-server）で固有名詞を拾う関数。``model`` に別名を持つ."""
+    """本物のローカルLLM（llama-server）で固有名詞を拾う関数。``model`` に別名を持つ."""
 
     def __init__(self, alias: str, generate: Callable[[str], str]) -> None:
         self.model = alias

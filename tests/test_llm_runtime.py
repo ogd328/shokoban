@@ -1,4 +1,4 @@
-"""手元AIの起動・停止（llm_runtime）の試験.
+"""ローカルLLMの起動・停止（llm_runtime）の試験.
 
 本物の llama-server は一切起動しない。popen・http・kill・ps は全部偽物。
 起動台帳（state_dir/llama-server.json）に残した個体識別情報と、
@@ -534,7 +534,7 @@ class EnsureRunningTest(RuntimeTestCase):
                 port_in_use=lambda port: True,
                 kill=lambda pid, sig: calls.append((pid, sig)),
             )
-        self.assertIn("ほかのプログラムが手元AIの番号を使っています", str(caught.exception))
+        self.assertIn("ほかのプログラムがローカルLLMの番号を使っています", str(caught.exception))
         self.assertEqual(popen.calls, [])
         self.assertEqual(calls, [])
 
@@ -547,7 +547,7 @@ class EnsureRunningTest(RuntimeTestCase):
                 http_get=lambda url: True,
                 kill=lambda pid, sig: calls.append((pid, sig)),
             )
-        self.assertIn("ほかのプログラムが手元AIの番号を使っています", str(caught.exception))
+        self.assertIn("ほかのプログラムがローカルLLMの番号を使っています", str(caught.exception))
         self.assertEqual(popen.calls, [])
         self.assertEqual(calls, [])
         self.assertFalse(self.ledger_path.exists())
@@ -687,7 +687,7 @@ class EnsureRunningTest(RuntimeTestCase):
                 process_info=forbidden,
                 kill=lambda pid, sig: self.fail("kill を呼んではいけない"),
             )
-        self.assertIn("ほかのプログラムが手元AIの番号を使っています", str(caught.exception))
+        self.assertIn("ほかのプログラムがローカルLLMの番号を使っています", str(caught.exception))
         self.assertEqual(popen.calls, [])
         self.assertFalse((self.state_dir / "llama-server.pid").exists())
         self.assertFalse((self.state_dir / "llama-server.alias").exists())
@@ -707,7 +707,7 @@ class EnsureRunningTest(RuntimeTestCase):
                 process_info=table,
                 kill=table.kill,
             )
-        self.assertIn("ほかのプログラムが手元AIの番号を使っています", str(caught.exception))
+        self.assertIn("ほかのプログラムがローカルLLMの番号を使っています", str(caught.exception))
         self.assertEqual(popen.calls, [])
         self.assertEqual(table.kill_calls, [])
         self.assertTrue(self.ledger_path.is_file())
@@ -723,7 +723,7 @@ class EnsureRunningTest(RuntimeTestCase):
                 process_info=table,
                 kill=table.kill,
             )
-        self.assertIn("ほかのプログラムが手元AIの番号を使っています", str(caught.exception))
+        self.assertIn("ほかのプログラムがローカルLLMの番号を使っています", str(caught.exception))
         self.assertEqual(popen.calls, [])
         self.assertEqual(table.kill_calls, [])
 
@@ -765,7 +765,7 @@ class EnsureRunningTest(RuntimeTestCase):
         with mock.patch.object(
             llm_runtime,
             "_write_ledger",
-            side_effect=LLMRuntimeError("手元AIの状態を保存できませんでした"),
+            side_effect=LLMRuntimeError("ローカルLLMの状態を保存できませんでした"),
         ):
             with self.assertRaises(LLMRuntimeError) as caught:
                 self.ensure(
@@ -1145,7 +1145,7 @@ class StateLockTest(RuntimeTestCase):
                 self.ensure(popen=popen, sleep=lambda seconds: None)
         self.assertEqual(
             str(caught.exception),
-            "手元AIの操作が混み合っています。少し待ってからもう一度。",
+            "ローカルLLMの操作が混み合っています。少し待ってからもう一度。",
         )
         self.assertEqual(popen.calls, [])
         self.assertFalse(self.ledger_path.exists())
@@ -1164,7 +1164,7 @@ class StateLockTest(RuntimeTestCase):
                 )
         self.assertEqual(
             str(caught.exception),
-            "手元AIの操作が混み合っています。少し待ってからもう一度。",
+            "ローカルLLMの操作が混み合っています。少し待ってからもう一度。",
         )
         self.assertEqual(table.kill_calls, [])
 
@@ -1280,7 +1280,7 @@ class PathResolutionTest(unittest.TestCase):
 
 
 class PlainPathTest(RuntimeTestCase):
-    """起動した手元AIを ps の出力で見分けるので、空白や半角以外の文字を含むパスは設定の時点で断る."""
+    """起動したローカルLLMを ps の出力で見分けるので、空白や半角以外の文字を含むパスは設定の時点で断る."""
 
     def config_with_model(self, directory_name):
         folder = self.tmp / directory_name
@@ -1318,7 +1318,7 @@ class PlainPathTest(RuntimeTestCase):
 
 
 class IdleStopScriptTest(RuntimeTestCase):
-    """``scripts/llm_idle_stop.py``（使っていない手元AIを止める。定期的に呼ぶ）."""
+    """``scripts/llm_idle_stop.py``（使っていないローカルLLMを止める。定期的に呼ぶ）."""
 
     def write_config(self):
         path = self.tmp / "runtime.json"
@@ -1347,7 +1347,7 @@ class IdleStopScriptTest(RuntimeTestCase):
     def test_reports_not_running_in_one_line(self):
         code, output = self.run_script("--config", self.write_config())
         self.assertEqual(code, 0)
-        self.assertEqual(output, "手元AIは動いていません\n")
+        self.assertEqual(output, "ローカルLLMは動いていません\n")
         self.assertEqual(output.count("\n"), 1)
 
     def test_stops_when_idle_exceeded(self):
@@ -1360,7 +1360,7 @@ class IdleStopScriptTest(RuntimeTestCase):
                 ):
             code, output = self.run_script("--config", config)
         self.assertEqual(code, 0)
-        self.assertEqual(output, "手元AIを止めました（アイドル11.7分）\n")
+        self.assertEqual(output, "ローカルLLMを止めました（アイドル11.7分）\n")
         self.assertEqual(len(stopped), 1)
         self.assertEqual(stopped[0].port, 1234)
 
@@ -1398,7 +1398,7 @@ class IdleStopScriptTest(RuntimeTestCase):
             code, output = self.run_script()
         self.assertTrue(config.is_file())
         self.assertEqual(code, 0)
-        self.assertEqual(output, "手元AIは動いていません\n")
+        self.assertEqual(output, "ローカルLLMは動いていません\n")
 
 
 if __name__ == "__main__":
