@@ -797,6 +797,25 @@ def test_share_label_cannot_be_reused_by_another_customer(
     }
 
 
+def test_case_list_shows_share_label_and_leaves_unset_blank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = make_work_dir(tmp_path)
+    use_env(monkeypatch, work, "real")
+    store, customer = seed_store(work, name="山田商事")
+    store.create_customer(display_name="佐藤工業")
+    app = run_app()
+    open_customer(app, customer["customer_id"])
+    save_shared_label(app, customer["customer_id"], "案件A")
+
+    click(app, "nav_cases")
+
+    assert any(message.value == "**社内通名**" for message in app.markdown)
+    texts = [message.value for message in app.text]
+    assert texts[texts.index("山田商事") + 1] == "案件A"
+    assert texts[texts.index("佐藤工業") + 1] == ""
+
+
 def test_progress_status_without_confirmed_meetings_does_not_call_the_llm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

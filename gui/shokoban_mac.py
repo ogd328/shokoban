@@ -374,10 +374,14 @@ def render_cases(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
     if not customers:
         st.info("まだお客様がいません。")
     else:
-        header = st.columns([3, 2, 1, 2, 1])
+        labels = load_share_labels(
+            status_local_dir_for_mode(paths, mode) / "share-labels.json"
+        )
+        widths = [3, 2, 2, 1, 2, 1]
+        header = st.columns(widths)
         for column, label in zip(
             header,
-            ("名前", "確定済みの打ち合わせ数", "下書き数", "最後の打ち合わせ日", ""),
+            ("名前", "社内通名", "確定済みの打ち合わせ数", "下書き数", "最後の打ち合わせ日", ""),
         ):
             column.markdown(f"**{label}**")
         for customer in customers:
@@ -391,12 +395,14 @@ def render_cases(store: CustomerStore, paths: MacAppPaths, mode: str) -> None:
                 meeting for meeting in meetings if meeting["meeting_status"] == "draft"
             ]
             last_day = confirmed[0]["occurred_at"][:10] if confirmed else "—"
-            row = st.columns([3, 2, 1, 2, 1])
+            row = st.columns(widths)
             row[0].text(customer["display_name"])
-            row[1].write(len(confirmed))
-            row[2].write(len(drafts))
-            row[3].write(last_day)
-            if row[4].button(
+            # 案件ファイルで決めた「共有用の呼び名」。未設定なら空欄。
+            row[1].text(labels.get(customer["customer_id"], ""))
+            row[2].write(len(confirmed))
+            row[3].write(len(drafts))
+            row[4].write(last_day)
+            if row[5].button(
                 "開く", key=f"open_customer_{customer['customer_id']}"
             ):
                 open_customer(customer["customer_id"])
